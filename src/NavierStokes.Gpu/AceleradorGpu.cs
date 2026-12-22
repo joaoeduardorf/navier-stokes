@@ -129,12 +129,14 @@ public sealed class AceleradorGpu : IDisposable
 
     // ───────────── Passos ─────────────
 
+    /// <summary>O passo é fixo dentro do lote; a folga de 15% cobre o fluido acelerar no meio dele.</summary>
+    public const double Folga = 0.85;
+
     /// <summary>Dá até <paramref name="passos"/> passos sem avançar mais que <paramref name="tempoMax"/>. Devolve o tempo avançado.</summary>
     public double Avancar(int passos, double tempoMax = double.PositiveInfinity)
     {
-        // O passo é fixo dentro do lote; a folga de 15% cobre o fluido acelerar no meio dele.
-        double dt = 0.85 * _f.PassoEstavel();
-        if (passos * dt > tempoMax)
+        double dt = Folga * _f.PassoEstavel();
+        if ((double)passos * dt > tempoMax)
         {
             passos = Math.Max(1, (int)Math.Ceiling(tempoMax / dt - 1e-9));
             dt = Math.Min(dt, tempoMax / passos);

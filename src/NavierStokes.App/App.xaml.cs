@@ -10,11 +10,11 @@ public partial class App : Application
         base.OnStartup(e);
         var janela = new MainWindow();
         janela.Show();
-        // Uso: NavierStokes.App --captura <pasta>  → percorre as cenas, salva um PNG de cada e fecha.
-        if (e.Args is ["--captura", var pasta])
+        // Uso: NavierStokes.App --captura <pasta> [cenas|comparar|3d]  → percorre as telas, salva um PNG de cada e fecha.
+        if (e.Args is ["--captura", var pasta, .. var parte])
         {
             Directory.CreateDirectory(pasta);
-            await janela.CapturarTudo(pasta);
+            await janela.Capturar(pasta, parte.FirstOrDefault());
             Shutdown();
         }
     }

@@ -14,6 +14,8 @@ Seis experimentos: cilindro, asa, degrau, cavidade com tampa, Kelvin-Helmholtz e
 
 - **A equação no topo é interativa.** Clique num termo para ver onde ele age. A barra mostra a intensidade média, e a caixa de seleção tira o termo da equação.
 - **Reynolds** controla a disputa entre inércia e viscosidade.
+- **Comparar duas simulações** roda A e B em sincronia, cada uma com o seu Reynolds e os seus termos. As duas partem do mesmo
+  estado, usam a mesma escala de cor e recebem os mesmos gestos do mouse.
 - **Mouse:** arrastar empurra o fluido, o botão direito desenha obstáculos, Shift + direito apaga e a roda muda o pincel.
 
 ## O problema do milênio (3D)
@@ -48,4 +50,5 @@ Leva de um a alguns minutos, conforme a carga da máquina. Para rodar só uma pa
 (`-- 3D`, `-- Cilindro`, `-- GPU`). Compara com soluções exatas (Taylor-Green 2D, fluxo ABC), com os dados de Ghia et al. (1982)
 para a cavidade, com o arrasto e a sustentação de Schäfer e Turek (1996) e a frequência de vórtices para o cilindro, e com o balanço de energia em 3D.
 
-`NavierStokes.App --captura <pasta>` percorre as cenas e salva uma imagem de cada.
+`NavierStokes.App --captura <pasta>` percorre as telas e salva uma imagem de cada. Para capturar só uma parte, acrescente
+`cenas`, `comparar` ou `3d`.

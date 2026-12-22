@@ -1,9 +1,12 @@
 namespace NavierStokes.Core;
 
-/// <summary>Um experimento 2D pronto: geometria, contornos, estado inicial e a definição do seu número de Reynolds.</summary>
+/// <summary>
+/// Um experimento 2D pronto: geometria, contornos, estado inicial e a definição do seu número de Reynolds.
+/// ReComparar é o Reynolds sugerido para a segunda simulação de uma comparação.
+/// </summary>
 public sealed record Cena(
     string Nome, string OQueVer, string Experimente,
-    double ReInicial, double ReMin, double ReMax,
+    double ReInicial, double ReComparar, double ReMin, double ReMax,
     double Comprimento, bool Aerodinamica, Func<int, Fluido2D> Criar)
 {
     /// <summary>Velocidade de referência é 1 em todas as cenas, então ν = L / Re.</summary>
@@ -74,23 +77,23 @@ public sealed record Cena(
         new("Cilindro no vento",
             "O fluido contorna o cilindro. Acima de Re ≈ 47 a esteira deixa de ser estável e solta vórtices alternados: a rua de von Kármán.",
             "Leve o Reynolds de 20 até 200 e veja a oscilação da sustentação nascer sozinha.",
-            150, 10, 3000, DiametroCilindro, true,
+            150, 30, 10, 3000, DiametroCilindro, true,
             ny => Tunel(ny, 2.5, true, (x, y) => Math.Sqrt(Math.Pow(x - 0.55, 2) + Math.Pow(y - 0.5, 2)) - DiametroCilindro / 2)),
 
         new("Asa inclinada",
             "Um perfil NACA 0015 a 14°. O ar descola do dorso, forma bolhas de recirculação e a sustentação flutua.",
-            "Compare Re 100 com Re 3000 na visualização de pressão: a baixa pressão no dorso é o que ergue a asa.",
-            1500, 50, 5000, 0.5, true, ny => Tunel(ny, 2.5, true, DistanciaAerofolio)),
+            "Ligue a comparação, com A em Re 3000 e B em Re 100, e veja a pressão: a baixa pressão no dorso é o que ergue a asa.",
+            1500, 100, 50, 5000, 0.5, true, ny => Tunel(ny, 2.5, true, DistanciaAerofolio)),
 
         new("Degrau",
             "O canal se abre de repente. A corrente não acompanha a quina e deixa uma bolha girando atrás do degrau.",
             "A bolha cresce com o Reynolds. Meça até onde ela vai com a sonda do mouse.",
-            300, 20, 3000, 0.5, false, ny => Tunel(ny, 3, false, (x, y) => Math.Max(x - 0.6, y - 0.5))),
+            300, 75, 20, 3000, 0.5, false, ny => Tunel(ny, 3, false, (x, y) => Math.Max(x - 0.6, y - 0.5))),
 
         new("Cavidade com tampa",
             "Caixa fechada cuja tampa desliza para a direita. É o teste clássico de códigos de fluidos: um grande vórtice e outros menores nos cantos.",
-            "Deixe chegar ao regime permanente e desligue a convecção: o vórtice fica simétrico (escoamento de Stokes).",
-            1000, 10, 10000, 1, false,
+            "Ligue a comparação, iguale os Reynolds e tire a convecção de B: sem ela, o vórtice fica simétrico (escoamento de Stokes).",
+            1000, 100, 10, 10000, 1, false,
             ny =>
             {
                 var f = new Fluido2D(ny, ny, 1, Lateral.Parede, false) { VelocidadeTampa = 1 };
@@ -101,7 +104,7 @@ public sealed record Cena(
         new("Kelvin-Helmholtz",
             "Duas correntes opostas deslizam uma sobre a outra. A menor ondulação cresce e se enrola, como em nuvens e nas faixas de Júpiter.",
             "Com Re baixo a viscosidade apaga a instabilidade antes que ela enrole.",
-            10000, 100, 50000, 1, false,
+            10000, 500, 100, 50000, 1, false,
             ny =>
             {
                 var f = new Fluido2D(ny * 2, ny, 1, Lateral.Periodica, true);
@@ -114,7 +117,7 @@ public sealed record Cena(
         new("Caixa livre",
             "Um tanque fechado com um par de vórtices que avança até bater na parede. Depois é com você.",
             "Arraste o mouse para mexer o fluido e use o botão direito para desenhar obstáculos.",
-            2000, 50, 20000, 1, false,
+            2000, 200, 50, 20000, 1, false,
             ny =>
             {
                 var f = new Fluido2D(ny * 2, ny, 1, Lateral.Parede, false);

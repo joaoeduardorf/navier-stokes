@@ -7,7 +7,7 @@ namespace NavierStokes.App;
 public sealed class Serie(string nome, Color cor)
 {
     public string Nome { get; set; } = nome;
-    public Color Cor { get; } = cor;
+    public Color Cor { get; set; } = cor;
     public List<Point> Pontos { get; } = [];
     /// <summary>A partir deste x os dados deixam de ser confiáveis e são desenhados tracejados.</summary>
     public double? LimiteConfiavel { get; set; }
@@ -111,10 +111,17 @@ public sealed class Grafico : FrameworkElement
                 if (pt.X > 0) dc.DrawEllipse(Brushes.White, new Pen(cor, 1.6), new Point(X(pt.X), Y(pt.Y)), 3.5, 3.5);
             }
         }
-        if (!Legenda && Series.Count == 1 && Series[0].Pontos.Count > 0)
+        if (!Legenda)
         {
-            var t = Texto(Series[0].Pontos[^1].Y.ToString(Formato), 12, Tinta, true);
-            dc.DrawText(t, new Point(w - t.Width - 2, 0));
+            // Valores atuais à direita do título; com mais de uma série, cada um na cor da sua.
+            double x = w - 2;
+            foreach (var s in Series.AsEnumerable().Reverse().Where(s => s.Pontos.Count > 0))
+            {
+                string valor = s.Pontos[^1].Y.ToString(Formato);
+                var t = Series.Count == 1 ? Texto(valor, 12, Tinta, true) : Texto($"{s.Nome} {valor}", 12, new SolidColorBrush(s.Cor), true);
+                dc.DrawText(t, new Point(x -= t.Width, 0));
+                x -= 10;
+            }
         }
 
         void Linha(IEnumerable<Point> pts, Pen pen)

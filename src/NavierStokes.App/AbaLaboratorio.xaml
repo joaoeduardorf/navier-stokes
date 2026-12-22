@@ -16,7 +16,10 @@
             </Grid.RowDefinitions>
             <!-- A equação: cada termo é um botão, um medidor e um interruptor -->
             <Grid x:Name="Equacao" Margin="0,0,0,12" />
-            <l:TelaCampo x:Name="Tela" Grid.Row="1" />
+            <UniformGrid x:Name="Telas" Grid.Row="1" Rows="1">
+                <l:TelaCampo x:Name="Tela" />
+                <l:TelaCampo x:Name="TelaB" Visibility="Collapsed" />
+            </UniformGrid>
             <DockPanel Grid.Row="2" Margin="0,8,0,10" Height="24">
                 <StackPanel x:Name="Legenda" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock x:Name="LegMin" Foreground="{StaticResource TintaSuave}" />
@@ -38,9 +41,17 @@
                 <TextBlock x:Name="OQueVer" Style="{StaticResource Nota}" Margin="0,8,0,0" />
                 <TextBlock x:Name="Experimente" Style="{StaticResource Nota}" Foreground="{StaticResource Tinta}" Margin="0,8,0,0" />
 
+                <CheckBox x:Name="Comparar" Content="Comparar duas simulações" Margin="0,12,0,0"
+                          ToolTip="Roda A e B em sincronia a partir do mesmo início. O mouse age nas duas." />
+
                 <TextBlock x:Name="RotuloRe" Style="{StaticResource Rotulo}" />
                 <Slider x:Name="Reynolds" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05" />
                 <TextBlock x:Name="RegimeRe" Style="{StaticResource Nota}" />
+                <StackPanel x:Name="PainelB" Visibility="Collapsed">
+                    <TextBlock x:Name="RotuloReB" Style="{StaticResource Rotulo}" />
+                    <Slider x:Name="ReynoldsB" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05" />
+                    <TextBlock x:Name="RegimeReB" Style="{StaticResource Nota}" />
+                </StackPanel>
 
                 <TextBlock Text="O que mostrar" Style="{StaticResource Rotulo}" />
                 <ComboBox x:Name="Vistas" HorizontalAlignment="Stretch" />
