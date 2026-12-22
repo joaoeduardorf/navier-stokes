@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using NavierStokes.Core;
+using NavierStokes.Gpu;
 
 namespace NavierStokes.App;
 
@@ -14,7 +15,7 @@ public partial class AbaLaboratorio : UserControl
         ("Termo: variação ∂u/∂t", Vista.TermoTempo), ("Termo: convecção (u·∇)u", Vista.TermoConveccao),
         ("Termo: pressão ∇p", Vista.TermoPressao), ("Termo: viscosidade ν∇²u", Vista.TermoViscoso),
     ];
-    private static readonly int[] TamanhosMalha = [64, 96, 128, 192];
+    private static readonly int[] TamanhosMalha = [64, 96, 128, 192, 256, 384];
 
     private readonly Laboratorio _lab = new();
     private readonly Border[] _barras = new Border[4];
@@ -35,7 +36,12 @@ public partial class AbaLaboratorio : UserControl
         Cenas.ItemsSource = Cena.Todas;
         Vistas.ItemsSource = NomesVistas.Select(v => v.Nome).ToList();
         Malhas.ItemsSource = TamanhosMalha.Select(n => $"{n} células na altura").ToList();
-        Cenas.SelectedIndex = 0; Vistas.SelectedIndex = 0; Malhas.SelectedIndex = 1;
+        Cenas.SelectedIndex = 0; Vistas.SelectedIndex = 0;         string? placa = AceleradorGpu.PlacaDisponivel();
+        Gpu.IsEnabled = placa is not null; Gpu.IsChecked = placa is not null;
+        Gpu.ToolTip = placa ?? "Nenhuma placa de vídeo compatível com DirectX 12 foi encontrada.";
+        ToolTipService.SetShowOnDisabled(Gpu, true);
+        Malhas.SelectedIndex = Array.IndexOf(TamanhosMalha, placa is null ? 96 : 192);
+        _lab.UsarGpu(placa is not null);
         G1.Series.Add(_s1); G2.Series.Add(_s2); G3.Series.Add(_s3);
 
         Cenas.SelectionChanged += (_, _) => TrocarCena();
@@ -44,6 +50,8 @@ public partial class AbaLaboratorio : UserControl
         Reynolds.ValueChanged += (_, _) => { AtualizarRe(); if (!_montando) _lab.DefinirReynolds(ReAtual); };
         Tracos.Click += (_, _) => _lab.MostrarTracos = Tracos.IsChecked == true;
         Pausar.Click += (_, _) => { _lab.Rodando = !_lab.Rodando; Pausar.Content = _lab.Rodando ? "Pausar" : "Continuar"; };
+        Gpu.Click += (_, _) => _lab.UsarGpu(Gpu.IsChecked == true);
+        _lab.GpuDesligada += () => Dispatcher.BeginInvoke(() => Gpu.IsChecked = false);
         Reiniciar.Click += (_, _) => Recriar();
         _lab.Aviso += s => Dispatcher.BeginInvoke(() => { Avisos.Text = s; _limparAviso = Environment.TickCount64 + 6000; });
 

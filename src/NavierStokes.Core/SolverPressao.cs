@@ -48,6 +48,30 @@ public sealed class SolverPressao
         _r = new double[n]; _d = new double[n]; _q = new double[n];
     }
 
+    // ───────────── Acesso para o acelerador de GPU ─────────────
+
+    internal IEnumerable<(int Nx, int Ny)> Tamanhos => _niveis.Select(n => (n.Nx, n.Ny));
+
+    /// <param name="campo">0 leste, 1 norte, 2 inverso da diagonal.</param>
+    internal double[] Coeficientes(int nivel, int campo) => campo switch { 0 => _niveis[nivel].Leste, 1 => _niveis[nivel].Norte, _ => _niveis[nivel].InvDiag };
+
+    /// <summary>Atualiza as bordas periódicas e, se o domínio é fechado e a média cresceu demais, a remove. Devolve se removeu.</summary>
+    internal bool CentrarPressao(bool fechado)
+    {
+        var n = _niveis[0];
+        double soma = 0; int celulas = 0;
+        if (fechado)
+            for (int j = 0; j < n.Ny; j++)
+                for (int i = 0; i < n.Nx; i++) if (n.InvDiag[n.I(i, j)] != 0) { soma += P[n.I(i, j)]; celulas++; }
+        double media = celulas > 0 ? soma / celulas : 0;
+        bool remover = Math.Abs(media) > 0.5;
+        if (remover)
+            for (int j = 0; j < n.Ny; j++)
+                for (int i = 0; i < n.Nx; i++) if (n.InvDiag[n.I(i, j)] != 0) P[n.I(i, j)] -= media;
+        Fantasmas(n, P);
+        return remover;
+    }
+
     public int Indice(int i, int j) => _niveis[0].I(i, j);
     public int Passo => _niveis[0].S;
 
@@ -69,6 +93,13 @@ public sealed class SolverPressao
             for (int j = 0; j < c.Ny; j++)
                 for (int i = -1; i < c.Nx; i++)
                     c.Leste[c.I(i, j)] = 0.5 * (a.Leste[a.I(2 * i + 1, 2 * j)] + a.Leste[a.I(2 * i + 1, 2 * j + 1)]);
+            if (!_periodicoX)
+            {
+                // Na saída, p = 0 fica a 1 célula fina do último centro. Vista da malha grossa, essa distância
+                // é (2^l + 1)/2 células finas, e o coeficiente é 2^l dividido por ela.
+                double r = 1 << l, coef = r / ((r + 1) / 2), anterior = r / 2 / ((r / 2 + 1) / 2);
+                for (int j = 0; j < c.Ny; j++) c.Leste[c.I(c.Nx - 1, j)] *= coef / anterior;
+            }
             for (int j = -1; j < c.Ny; j++)
                 for (int i = 0; i < c.Nx; i++)
                     c.Norte[c.I(i, j)] = 0.5 * (a.Norte[a.I(2 * i, 2 * j + 1)] + a.Norte[a.I(2 * i + 1, 2 * j + 1)]);

@@ -1,5 +1,6 @@
 using System.Text;
 using NavierStokes.Core;
+using NavierStokes.Gpu;
 
 // Confere o simulador contra soluções exatas e resultados publicados. Sai com código 1 se algo falhar.
 // As partes são independentes e rodam ao mesmo tempo; cada uma escreve no seu próprio relatório.
@@ -11,6 +12,9 @@ var testes = new List<(string Titulo, Action<Relatorio> Teste)>
     ("Cavidade com tampa, Re 1000: Ghia, Ghia e Shin (1982)", r => Cavidade(r, 1000, 45, -0.38289, -0.51550, 0.37095)),
     ("Cilindro, Re 30: esteira estável", r => Cilindro(r, 30)),
     ("Cilindro, Re 150: rua de von Kármán", r => Cilindro(r, 150)),
+    ("GPU: mesma solução que a CPU nas seis cenas", CompararGpu),
+    ("GPU: cavidade com tampa, Re 1000", r => Cavidade(r, 1000, 45, -0.38289, -0.51550, 0.37095, true)),
+    ("GPU: cilindro, Re 150", r => Cilindro(r, 150, true)),
     ("3D: fluxo ABC, solução exata que decai com exp(−νt)", FluxoAbc),
     ("3D: Taylor-Green sem viscosidade", TaylorGreenEuler),
     ("3D: Taylor-Green, balanço de energia em Re 100", r => TaylorGreen3D(r, 100)),
@@ -59,11 +63,13 @@ static void TaylorGreen2D(Relatorio r)
     r.Conferir("ordem de convergência ≥ 2", Math.Min(ordem, 2), 2, 0.3);
 }
 
-static void Cavidade(Relatorio r, double re, double tempo, double uMin, double vMin, double vMax)
+static void Cavidade(Relatorio r, double re, double tempo, double uMin, double vMin, double vMax, bool gpu = false)
 {
+    if (gpu && SemGpu(r)) return;
     var f = Cena.Todas[3].Criar(96);
     f.Viscosidade = 1 / re;
-    while (f.Tempo < tempo) f.Passo();
+    using var placa = gpu ? new AceleradorGpu(f) : null;
+    while (f.Tempo < tempo) if (placa is null) f.Passo(); else placa.Avancar(20);
     double a = 0, b = 0, c = 0;
     for (int k = 1; k < 400; k++)
     {
@@ -76,16 +82,18 @@ static void Cavidade(Relatorio r, double re, double tempo, double uMin, double v
     r.Conferir("maior v em y = 0,5", c, vMax, 0.015);
 }
 
-static void Cilindro(Relatorio r, double re)
+static void Cilindro(Relatorio r, double re, bool gpu = false)
 {
+    if (gpu && SemGpu(r)) return;
     var cena = Cena.Todas[0];
     var f = cena.Criar(96);
     f.Viscosidade = cena.ViscosidadePara(re);
+    using var placa = gpu ? new AceleradorGpu(f) : null;
     var freq = new Frequencimetro();
     double clMin = 0, clMax = 0, cd = 0, q = 0.5 * Cena.DiametroCilindro; int n = 0;
     while (f.Tempo < 20)
     {
-        f.Passo();
+        if (placa is null) f.Passo(); else placa.Avancar(6);
         var (fx, fy) = f.ForcaNosSolidos();
         freq.Amostra(f.Tempo, fy / q);
         if (f.Tempo < 15) continue;
@@ -99,6 +107,36 @@ static void Cilindro(Relatorio r, double re)
     r.Conferir("amplitude da sustentação", amp, 0.65, 0.35);
     // Sem confinamento, St ≈ 0,18; as paredes (15% de bloqueio) aceleram o fluxo e aumentam o valor.
     r.Conferir("número de Strouhal", (freq.Frequencia ?? 0) * Cena.DiametroCilindro, 0.20, 0.03);
+}
+
+static bool SemGpu(Relatorio r)
+{
+    if (AceleradorGpu.PlacaDisponivel() is { } nome) { r.Nota(nome); return false; }
+    r.Nota("PULADO: nenhuma placa de vídeo compatível.");
+    return true;
+}
+
+static void CompararGpu(Relatorio r)
+{
+    if (SemGpu(r)) return;
+    foreach (var cena in Cena.Todas)
+    {
+        Fluido2D a = cena.Criar(64), b = cena.Criar(64);
+        a.Viscosidade = b.Viscosidade = cena.ViscosidadePara(cena.ReInicial);
+        using var placa = new AceleradorGpu(b);
+        // Um obstáculo e um pingo de corante no meio do caminho exercitam o reenvio de estado para a GPU.
+        for (int etapa = 1; etapa <= 2; etapa++)
+        {
+            double fim = 0.25 * etapa;
+            while (a.Tempo < fim - 1e-9) a.Passo(fim - a.Tempo);
+            while (b.Tempo < fim - 1e-9) placa.Avancar(6, fim - b.Tempo);
+            if (etapa == 1) foreach (var f in new[] { a, b }) { f.Pincel(0.8, 0.75, 0.06, true); f.Pingar(0.5, 0.2, 0.05, 1, 1, 1); }
+        }
+        double soma = 0;
+        for (int j = 0; j < a.Ny; j++)
+            for (int i = 0; i < a.Nx; i++) { int k = a.I(i, j); soma += Math.Pow(a.U[k] - b.U[k], 2) + Math.Pow(a.V[k] - b.V[k], 2); }
+        r.Conferir($"{cena.Nome}: diferença média", Math.Sqrt(soma / (a.Nx * a.Ny)), 0, 1e-3);
+    }
 }
 
 static void FluxoAbc(Relatorio r)

@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="src/NavierStokes.App/NavierStokes.App.csproj" />
   <Project Path="src/NavierStokes.Core/NavierStokes.Core.csproj" />
+  <Project Path="src/NavierStokes.Gpu/NavierStokes.Gpu.csproj" />
   <Project Path="src/NavierStokes.Validacao/NavierStokes.Validacao.csproj" />
 </Solution>

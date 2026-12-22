@@ -11,4 +11,15 @@ internal static class Paralelo
         if (blocos <= 1) { corpo(0, n); return; }
         Parallel.For(0, blocos, b => corpo(n * b / blocos, n * (b + 1) / blocos));
     }
+
+    /// <summary>Como <see cref="Linhas"/>, mas cada bloco devolve um par de valores, combinados em ordem fixa.</summary>
+    public static (double, double) Reduzir(int n, int custoPorLinha, Func<int, int, (double, double)> corpo, Func<double, double, double> juntar)
+    {
+        int blocos = Math.Clamp(n * custoPorLinha / 8000, 1, Math.Min(MaxBlocos, n));
+        var parciais = new (double A, double B)[blocos];
+        Parallel.For(0, blocos, b => parciais[b] = corpo(n * b / blocos, n * (b + 1) / blocos));
+        var r = parciais[0];
+        for (int b = 1; b < blocos; b++) r = (juntar(r.A, parciais[b].A), juntar(r.B, parciais[b].B));
+        return r;
+    }
 }

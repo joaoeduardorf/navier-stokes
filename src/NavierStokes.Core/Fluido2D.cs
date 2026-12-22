@@ -58,6 +58,32 @@ public sealed class Fluido2D
         AtualizarGeometria();
     }
 
+    // ───────────── Acesso para o acelerador de GPU ─────────────
+
+    /// <summary>Mudam sempre que a CPU altera o estado ou a geometria, para a GPU saber o que reenviar.</summary>
+    internal int VersaoEstado { get; private set; }
+    internal int VersaoGeometria { get; private set; }
+    internal (byte[] U, byte[] V, bool[] Solido) Mascaras => (_tipoU, _tipoV, _solido);
+    internal (int De, int Ate) FaixaU => (U0, U1);
+    internal bool TemForca => _temForca;
+
+    internal void ConcluirLote(int passos, double dt)
+    {
+        if (_temForca) { Array.Clear(Fx); Array.Clear(Fy); _temForca = false; }
+        Tempo += passos * dt; UltimoDt = dt;
+    }
+
+    public double DivergenciaMaxima()
+    {
+        return Paralelo.Reduzir(Ny, Nx * 2, (j0, j1) =>
+        {
+            double m = 0;
+            for (int j = j0; j < j1; j++)
+                for (int i = 0; i < Nx; i++) m = Math.Max(m, Math.Abs(Divergencia(i, j)));
+            return (m, 0);
+        }, Math.Max).Item1;
+    }
+
     public int I(int i, int j) => (j + G) * S + i + G;
     public double Largura => Nx * H;
     public double Altura => Ny * H;
@@ -125,6 +151,7 @@ public sealed class Fluido2D
     {
         bool per = Lados == Lateral.Periodica;
         bool Sol(int i, int j) => Solido(per ? (i + Nx) % Nx : i, j);
+        VersaoGeometria++; VersaoEstado++;
         TemSolido = false;
         for (int j = 0; j < Ny; j++)
             for (int i = 0; i < Nx; i++) TemSolido |= _solido[I(i, j)];
@@ -255,13 +282,17 @@ public sealed class Fluido2D
 
     public double PassoEstavel()
     {
-        double m = 0;
-        for (int j = 0; j < Ny; j++)
-            for (int i = 0; i < Nx; i++)
-            {
-                int k = I(i, j);
-                m = Math.Max(m, Math.Max(Math.Abs(U[k]), Math.Abs(U[k + 1])) + Math.Max(Math.Abs(V[k]), Math.Abs(V[k + S])));
-            }
+        double m = Paralelo.Reduzir(Ny, Nx * 2, (j0, j1) =>
+        {
+            double r = 0;
+            for (int j = j0; j < j1; j++)
+                for (int i = 0; i < Nx; i++)
+                {
+                    int k = I(i, j);
+                    r = Math.Max(r, Math.Max(Math.Abs(U[k]), Math.Abs(U[k + 1])) + Math.Max(Math.Abs(V[k]), Math.Abs(V[k + S])));
+                }
+            return (r, 0);
+        }, Math.Max).Item1;
         double dt = 1 / ((m + Math.Abs(VelocidadeTampa) + 1e-9) / (0.5 * H) + 4 * Nu / (0.9 * H * H));
         return Math.Min(dt, 0.02);
     }
@@ -288,7 +319,7 @@ public sealed class Fluido2D
         (U, _u1) = (_u1, U); (V, _v1) = (_v1, V);
         TransportarCorante(dt);
         if (_temForca) { Array.Clear(Fx); Array.Clear(Fy); _temForca = false; }
-        Tempo += dt; UltimoDt = dt;
+        Tempo += dt; UltimoDt = dt; VersaoEstado++;
     }
 
     private void Somar(double[] u, double[] v, double[] u0, double[] v0, double w, double dt)
@@ -398,6 +429,7 @@ public sealed class Fluido2D
 
     public void Pingar(double x, double y, double raio, double r, double g, double b)
     {
+        VersaoEstado++;
         for (int j = 0; j < Ny; j++)
             for (int i = 0; i < Nx; i++)
             {
@@ -422,6 +454,7 @@ public sealed class Fluido2D
                 if (j < Ny) U[k] = _tipoU[k] == 0 ? u(i * H, (j + 0.5) * H) : 0;
                 if (i < Nx) V[k] = _tipoV[k] == 0 ? v((i + 0.5) * H, j * H) : 0;
             }
+        VersaoEstado++;
         Projetar(U, V, 1);
         Contorno(U, V);
         Array.Clear(Solver.P);
@@ -467,14 +500,18 @@ public sealed class Fluido2D
     /// <summary>Energia cinética ½∫|u|² e enstrofia ½∫ω².</summary>
     public (double Energia, double Enstrofia) Integrais()
     {
-        double e = 0, z = 0;
-        for (int j = 0; j < Ny; j++)
-            for (int i = 0; i < Nx; i++)
-            {
-                if (_solido[I(i, j)]) continue;
-                double q = Rapidez(i, j), w = Vorticidade(i, j);
-                e += q * q; z += w * w;
-            }
+        var (e, z) = Paralelo.Reduzir(Ny, Nx * 4, (j0, j1) =>
+        {
+            double a = 0, b = 0;
+            for (int j = j0; j < j1; j++)
+                for (int i = 0; i < Nx; i++)
+                {
+                    if (_solido[I(i, j)]) continue;
+                    double q = Rapidez(i, j), w = Vorticidade(i, j);
+                    a += q * q; b += w * w;
+                }
+            return (a, b);
+        }, (a, b) => a + b);
         return (0.5 * e * H * H, 0.5 * z * H * H);
     }
 
@@ -531,33 +568,37 @@ public sealed class Fluido2D
     public (double Fx, double Fy) ForcaNosSolidos()
     {
         if (!TemSolido) return (0, 0);
-        double fx = 0, fy = 0, c = ComConveccao ? 1 : 0, h2 = H * H;
-        for (int j = 0; j < Ny; j++)
-            for (int i = U0; i <= U1; i++)
-            {
-                int k = I(i, j);
-                if (_tipoU[k] == 1)
+        double c = ComConveccao ? 1 : 0, h2 = H * H;
+        return Paralelo.Reduzir(Ny, Nx * 3, (j0, j1) =>
+        {
+            double fx = 0, fy = 0;
+            for (int j = j0; j < j1; j++)
+                for (int i = U0; i <= U1; i++)
                 {
-                    fx += Solido(i, j) ? Pressao(i - 1, j) * H : -Pressao(i, j) * H;
-                    TermosU(U, V, k, out double a, out double d);
-                    fx += h2 * (d - c * a);
+                    int k = I(i, j);
+                    if (_tipoU[k] == 1)
+                    {
+                        fx += Solido(i, j) ? Pressao(i - 1, j) * H : -Pressao(i, j) * H;
+                        TermosU(U, V, k, out double a, out double d);
+                        fx += h2 * (d - c * a);
+                    }
+                    else if (_tipoU[k] == 0)
+                        fx += 2 * Nu * U[k] * ((_tipoU[k + S] == 2 ? 1 : 0) + (_tipoU[k - S] == 2 ? 1 : 0));
                 }
-                else if (_tipoU[k] == 0)
-                    fx += 2 * Nu * U[k] * ((_tipoU[k + S] == 2 ? 1 : 0) + (_tipoU[k - S] == 2 ? 1 : 0));
-            }
-        for (int j = 1; j < Ny; j++)
-            for (int i = 0; i < Nx; i++)
-            {
-                int k = I(i, j);
-                if (_tipoV[k] == 1)
+            for (int j = Math.Max(j0, 1); j < j1; j++)
+                for (int i = 0; i < Nx; i++)
                 {
-                    fy += Solido(i, j) ? Pressao(i, j - 1) * H : -Pressao(i, j) * H;
-                    TermosV(U, V, k, out double a, out double d);
-                    fy += h2 * (d - c * a);
+                    int k = I(i, j);
+                    if (_tipoV[k] == 1)
+                    {
+                        fy += Solido(i, j) ? Pressao(i, j - 1) * H : -Pressao(i, j) * H;
+                        TermosV(U, V, k, out double a, out double d);
+                        fy += h2 * (d - c * a);
+                    }
+                    else if (_tipoV[k] == 0)
+                        fy += 2 * Nu * V[k] * ((_tipoV[k + 1] == 2 ? 1 : 0) + (_tipoV[k - 1] == 2 ? 1 : 0));
                 }
-                else if (_tipoV[k] == 0)
-                    fy += 2 * Nu * V[k] * ((_tipoV[k + 1] == 2 ? 1 : 0) + (_tipoV[k - 1] == 2 ? 1 : 0));
-            }
-        return (fx, fy);
+            return (fx, fy);
+        }, (a, b) => a + b);
     }
 }

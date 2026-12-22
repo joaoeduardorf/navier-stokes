@@ -9,5 +9,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\NavierStokes.Core\NavierStokes.Core.csproj" />
+    <ProjectReference Include="..\NavierStokes.Gpu\NavierStokes.Gpu.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- O fundo translúcido do tema Fluent derruba a taxa de quadros (de ~160 para ~40 numa janela vazia) e aqui fica coberto. -->
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop" Value="true" />
   </ItemGroup>
 </Project>

@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Windows;
-using System.Windows.Media;
 using NavierStokes.Core;
+using NavierStokes.Gpu;
 
 namespace NavierStokes.App;
 
@@ -13,9 +13,11 @@ public readonly record struct Amostra(int Serie, double Tempo, double Energia, d
 
 public sealed record Sonda(double X, double Y, double Rapidez, double Vorticidade, double Pressao, bool Solido);
 
+public sealed record Camada(int Largura, int Altura, int[] Pixels);
+
 /// <summary>Retrato imutável de um instante, pronto para a tela.</summary>
 public sealed record Quadro(
-    int Nx, int Ny, double Largura, double Altura, int[] Pixels, Geometry Tracos,
+    int Nx, int Ny, double Largura, double Altura, int[] Pixels, Camada? Tracos,
     double Tempo, double Ritmo, double Energia, double Enstrofia, double Arrasto, double Sustentacao, double? Frequencia,
     double[] Termos, double Minimo, double Maximo, Sonda? Sonda, int Serie);
 
@@ -39,6 +41,9 @@ public sealed class Laboratorio : IDisposable
     private double[] _campo = [], _amostra = [];
     private double _escala, _divida, _proximaAmostra;
     private int _serie, _malha = 96;
+    private AceleradorGpu? _gpu;
+    private bool _usarGpu;
+    private int _passosPorLote = 8;
     private double _fx, _fy, _arrX, _arrY;
     private bool _empurrando;
     private Point? _mouse;
@@ -67,6 +72,27 @@ public sealed class Laboratorio : IDisposable
     public Quadro? PegarQuadro() => Interlocked.Exchange(ref _ultimo, null);
     public void Comandar(Action<Fluido2D> acao) => _comandos.Enqueue(() => acao(_f));
     public void TrocarCena(Cena cena, double re, int malha) => _comandos.Enqueue(() => { _cena = cena; _reynolds = re; _malha = malha; Montar(); });
+    public void UsarGpu(bool usar) => _comandos.Enqueue(() => { _usarGpu = usar; PrepararGpu(); });
+
+    /// <summary>Cria ou descarta o acelerador da cena atual. Se a placa falhar, segue na CPU de onde estava.</summary>
+    private void PrepararGpu()
+    {
+        _gpu?.Dispose(); _gpu = null; _passosPorLote = 8;
+        if (!_usarGpu) return;
+        try { _gpu = new AceleradorGpu(_f); }
+        catch (Exception e) { DesistirDaGpu(e); }
+    }
+
+    private void DesistirDaGpu(Exception e)
+    {
+        try { _gpu?.Dispose(); } catch (Exception) { }
+        _gpu = null; _usarGpu = false;
+        Aviso?.Invoke($"A placa de vídeo falhou ({e.Message.Trim()}). O cálculo continua no processador.");
+        GpuDesligada?.Invoke();
+    }
+
+    public event Action? GpuDesligada;
+
     public void DefinirReynolds(double re) => _comandos.Enqueue(() => { _reynolds = re; _f.Viscosidade = _cena.ViscosidadePara(re); });
     public void Mouse(Point? p) => _comandos.Enqueue(() => _mouse = p);
 
@@ -95,6 +121,7 @@ public sealed class Laboratorio : IDisposable
         _amostra = new double[(_campo.Length + 6) / 7];
         _freq = new(); _escala = 0; _divida = 0; _proximaAmostra = 0; _serie++; _empurrando = false;
         for (int n = 0; n < NTracos; n++) Renascer(n);
+        PrepararGpu();
     }
 
     private void Laco()
@@ -112,8 +139,9 @@ public sealed class Laboratorio : IDisposable
             if (Rodando)
             {
                 // Meta: 0,6 unidade de tempo do fluido por segundo; se a máquina não acompanha, roda mais devagar.
-                _divida = Math.Min(_divida + real * 0.6, 0.03);
-                while (_divida > 0 && relogio.Elapsed.TotalSeconds - inicio < 0.014)
+                _divida = Math.Min(_divida + real * 0.6, 0.05);
+                if (_gpu is not null && _divida > 0) avancado = AvancarNaGpu(relogio);
+                else while (_divida > 0 && relogio.Elapsed.TotalSeconds - inicio < 0.014)
                 {
                     if (_empurrando)
                     {
@@ -146,6 +174,28 @@ public sealed class Laboratorio : IDisposable
         }
     }
 
+    /// <summary>Um lote por quadro, com tantos passos quantos couberem no tempo do quadro.</summary>
+    private double AvancarNaGpu(Stopwatch relogio)
+    {
+        if (_empurrando)
+        {
+            _f.Empurrar(_arrX, _arrY, _fx, _fy, 0.05);
+            _f.Pingar(_arrX, _arrY, 0.035, 0.98, 0.98, 0.95);
+        }
+        double t0 = relogio.Elapsed.TotalMilliseconds, avancado;
+        try { avancado = _gpu!.Avancar(_passosPorLote, _divida); }
+        catch (Exception e) { DesistirDaGpu(e); return 0; }
+        // Cada lote tem um custo fixo de leitura. O mínimo de 8 passos evita que, com a máquina ocupada,
+        // esse custo passe a dominar e o fluido quase pare.
+        double ms = relogio.Elapsed.TotalMilliseconds - t0;
+        bool completo = avancado > (_passosPorLote - 0.5) * _f.UltimoDt;
+        if (ms > 40) _passosPorLote = Math.Max(_passosPorLote - Math.Max(1, _passosPorLote / 8), 8);
+        else if (ms < 28 && completo) _passosPorLote = Math.Min(_passosPorLote + 1, 40);
+        _divida -= avancado;
+        if (_cena.Aerodinamica) _freq.Amostra(_f.Tempo, _f.ForcaNosSolidos().Fy);
+        return avancado;
+    }
+
     // ───────────── Partículas marcadoras ─────────────
 
     private void Renascer(int n)
@@ -176,20 +226,47 @@ public sealed class Laboratorio : IDisposable
         }
     }
 
-    /// <summary>Geometria em unidades do domínio, com y para baixo.</summary>
-    private Geometry DesenharTracos()
+    // Três imagens em rodízio: a interface copia a dela muito antes de a simulação voltar a usá-la.
+    private readonly int[][] _camadas = [[], [], []];
+    private int _camada;
+
+    /// <summary>
+    /// Rasteriza os traços numa imagem transparente (BGRA pré-multiplicado). Como linhas vetoriais do WPF,
+    /// eles sozinhos cortavam a taxa de quadros pela metade.
+    /// </summary>
+    private Camada? DesenharTracos(bool escuro)
     {
-        if (!MostrarTracos) return Geometry.Empty;
-        var g = new StreamGeometry();
-        using (var ctx = g.Open())
-            for (int n = 0; n < NTracos; n++)
+        if (!MostrarTracos) return null;
+        double esc = Math.Min(1280 / _f.Largura, 720 / _f.Altura);
+        int w = (int)(_f.Largura * esc), h = (int)(_f.Altura * esc);
+        _camada = (_camada + 1) % 3;
+        if (_camadas[_camada].Length != w * h) _camadas[_camada] = new int[w * h];
+        int[] px = _camadas[_camada];
+        Array.Clear(px);
+        int opaco = escuro ? 150 : 175;
+
+        void Ponto(int x, int y, double peso)
+        {
+            if ((uint)x >= (uint)w || (uint)y >= (uint)h) return;
+            int a = (int)(peso * opaco), k = y * w + x;
+            if (a <= (px[k] >>> 24)) return;
+            px[k] = escuro ? a << 24 | (20 * a / 255) << 16 | (30 * a / 255) << 8 | 45 * a / 255 : a << 24 | a << 16 | a << 8 | a;
+        }
+        for (int n = 0; n < NTracos; n++)
+            for (int c = 0; c + 2 < Cauda; c += 2)
             {
-                if (Math.Abs(_tx[n, 0] - _tx[n, Cauda - 1]) + Math.Abs(_ty[n, 0] - _ty[n, Cauda - 1]) < 0.002) continue;
-                ctx.BeginFigure(new Point(_tx[n, 0], _f.Altura - _ty[n, 0]), false, false);
-                for (int c = 2; c < Cauda; c += 2) ctx.LineTo(new Point(_tx[n, c], _f.Altura - _ty[n, c]), true, true);
+                double x0 = _tx[n, c] * esc - 0.5, y0 = h - _ty[n, c] * esc - 0.5;
+                double dx = _tx[n, c + 2] * esc - 0.5 - x0, dy = h - _ty[n, c + 2] * esc - 0.5 - y0;
+                int passos = (int)(2 * Math.Max(Math.Abs(dx), Math.Abs(dy)));
+                for (int t = 0; t <= passos && passos > 0; t++)
+                {
+                    double x = x0 + dx * t / passos, y = y0 + dy * t / passos;
+                    int i = (int)Math.Floor(x), j = (int)Math.Floor(y);
+                    double fx = x - i, fy = y - j;
+                    Ponto(i, j, (1 - fx) * (1 - fy)); Ponto(i + 1, j, fx * (1 - fy)); Ponto(i, j + 1, (1 - fx) * fy); Ponto(i + 1, j + 1, fx * fy);
+                }
             }
-        g.Freeze();
-        return g;
+        return new Camada(w, h, px);
     }
 
     // ───────────── Imagem ─────────────
@@ -214,12 +291,14 @@ public sealed class Laboratorio : IDisposable
         if (vista == Vista.Corante)
         {
             double[] r = f.Corante[0], g = f.Corante[1], b = f.Corante[2];
-            for (int j = 0; j < ny; j++)
+            Parallel.For(0, ny, j =>
+            {
                 for (int i = 0; i < nx; i++)
                 {
                     int k = f.I(i, j);
                     px[(ny - 1 - j) * nx + i] = f.Solido(i, j) ? cinza : Paleta.Empacotar((int)(r[k] * 255), (int)(g[k] * 255), (int)(b[k] * 255));
                 }
+            });
         }
         else
         {
@@ -230,7 +309,8 @@ public sealed class Laboratorio : IDisposable
                 for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++) if (!f.Solido(i, j)) { mediaP += f.Pressao(i, j); n++; }
                 mediaP /= Math.Max(n, 1);
             }
-            for (int j = 0; j < ny; j++)
+            Parallel.For(0, ny, j =>
+            {
                 for (int i = 0; i < nx; i++)
                     _campo[j * nx + i] = f.Solido(i, j) ? 0 : vista switch
                     {
@@ -239,6 +319,7 @@ public sealed class Laboratorio : IDisposable
                         Vista.Pressao => f.Pressao(i, j) - mediaP,
                         _ => _termos[vista - Vista.TermoTempo][f.I(i, j)],
                     };
+            });
             // Escala pelo percentil 98, suavizada no tempo, para um pico isolado não apagar o resto.
             for (int i = 0, k = 0; k < _campo.Length; k += 7) _amostra[i++] = Math.Abs(_campo[k]);
             Array.Sort(_amostra);
@@ -247,9 +328,12 @@ public sealed class Laboratorio : IDisposable
             bool sinal = vista is Vista.Vorticidade or Vista.Pressao;
             var pal = sinal ? Paleta.Divergente : Paleta.Sequencial;
             max = _escala; min = sinal ? -_escala : 0;
-            for (int j = 0; j < ny; j++)
+            double piso = min, faixa = max - min;
+            Parallel.For(0, ny, j =>
+            {
                 for (int i = 0; i < nx; i++)
-                    px[(ny - 1 - j) * nx + i] = f.Solido(i, j) ? cinza : pal.Cor((_campo[j * nx + i] - min) / (max - min));
+                    px[(ny - 1 - j) * nx + i] = f.Solido(i, j) ? cinza : pal.Cor((_campo[j * nx + i] - piso) / faixa);
+            });
         }
         _vistaAnterior = vista;
 
@@ -263,10 +347,14 @@ public sealed class Laboratorio : IDisposable
         var (en, z) = f.Integrais();
         var (fx, fy) = f.ForcaNosSolidos();
         double q = 0.5 * _cena.Comprimento;
-        return new Quadro(nx, ny, f.Largura, f.Altura, px, DesenharTracos(), f.Tempo, ritmo, en, z, fx / q, fy / q,
+        return new Quadro(nx, ny, f.Largura, f.Altura, px, DesenharTracos(min < 0), f.Tempo, ritmo, en, z, fx / q, fy / q,
             _freq.Frequencia * _cena.Comprimento, rms, min, max, sonda, _serie);
     }
     private Vista _vistaAnterior;
 
-    public void Dispose() { _sair = true; _thread.Join(500); }
+    public void Dispose()
+    {
+        _sair = true;
+        if (_thread.Join(1000)) _gpu?.Dispose();
+    }
 }

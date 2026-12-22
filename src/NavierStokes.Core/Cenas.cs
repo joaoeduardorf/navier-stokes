@@ -30,6 +30,7 @@ public sealed record Cena(
 
     private static void PintarTudo(Fluido2D f, Func<double, double, (double, double, double)> cor)
     {
+        // Só é chamado ao criar a cena, antes de qualquer envio à GPU.
         for (int j = 0; j < f.Ny; j++)
             for (int i = 0; i < f.Nx; i++)
             {

@@ -8,7 +8,7 @@ namespace NavierStokes.App;
 /// <summary>Mostra o campo 2D e traduz o mouse para coordenadas do domínio.</summary>
 public sealed class TelaCampo : FrameworkElement
 {
-    private WriteableBitmap? _img;
+    private WriteableBitmap? _img, _tracos;
     private Quadro? _q;
     private Point? _cursor;
     private double _raio = 0.03;
@@ -31,6 +31,12 @@ public sealed class TelaCampo : FrameworkElement
         if (_img is null || _img.PixelWidth != q.Nx || _img.PixelHeight != q.Ny)
             _img = new WriteableBitmap(q.Nx, q.Ny, 96, 96, PixelFormats.Bgr32, null);
         _img.WritePixels(new Int32Rect(0, 0, q.Nx, q.Ny), q.Pixels, q.Nx * 4, 0);
+        if (q.Tracos is { } t)
+        {
+            if (_tracos is null || _tracos.PixelWidth != t.Largura || _tracos.PixelHeight != t.Altura)
+                _tracos = new WriteableBitmap(t.Largura, t.Altura, 96, 96, PixelFormats.Pbgra32, null);
+            _tracos.WritePixels(new Int32Rect(0, 0, t.Largura, t.Altura), t.Pixels, t.Largura * 4, 0);
+        }
         _q = q;
         InvalidateVisual();
     }
@@ -58,10 +64,6 @@ public sealed class TelaCampo : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e) { _cursor = null; Saiu?.Invoke(); }
     protected override void OnMouseWheel(MouseWheelEventArgs e) => RaioPincel *= e.Delta > 0 ? 1.15 : 1 / 1.15;
 
-    private static readonly Brush Traco = Congelar(new SolidColorBrush(Color.FromArgb(150, 255, 255, 255)));
-    private static readonly Brush TracoEscuro = Congelar(new SolidColorBrush(Color.FromArgb(130, 20, 30, 45)));
-    private static Brush Congelar(Brush b) { b.Freeze(); return b; }
-
     protected override void OnRender(DrawingContext dc)
     {
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
@@ -71,15 +73,7 @@ public sealed class TelaCampo : FrameworkElement
         double s = a.Width / _q.Largura;
         dc.PushClip(new RectangleGeometry(a, 6, 6));
         dc.DrawImage(_img, a);
-        if (!_q.Tracos.IsEmpty())
-        {
-            // Traços claros sobre campos escuros; escuros sobre a paleta divergente, cujo zero é claro.
-            var pen = new Pen(_q.Minimo < 0 ? TracoEscuro : Traco, 1.1 / s);
-            pen.Freeze();
-            dc.PushTransform(new MatrixTransform(s, 0, 0, s, a.X, a.Y));
-            dc.DrawGeometry(null, pen, _q.Tracos);
-            dc.Pop();
-        }
+        if (_q.Tracos is not null) dc.DrawImage(_tracos, a);
         if (_cursor is { } c)
         {
             dc.DrawEllipse(null, new Pen(Brushes.Black, 2.5), c, _raio * s, _raio * s);
