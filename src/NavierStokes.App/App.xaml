@@ -1,0 +1,22 @@
+<Application x:Class="NavierStokes.App.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ThemeMode="Light">
+    <Application.Resources>
+        <SolidColorBrush x:Key="Tinta" Color="#16232E" />
+        <SolidColorBrush x:Key="TintaSuave" Color="#566573" />
+        <SolidColorBrush x:Key="Fio" Color="#D3DADF" />
+        <SolidColorBrush x:Key="Fundo" Color="#EDF1F3" />
+        <SolidColorBrush x:Key="Papel" Color="#FBFCFC" />
+        <Style x:Key="Rotulo" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Tinta}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,14,0,4" />
+        </Style>
+        <Style x:Key="Nota" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TintaSuave}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="LineHeight" Value="19" />
+        </Style>
+    </Application.Resources>
+</Application>

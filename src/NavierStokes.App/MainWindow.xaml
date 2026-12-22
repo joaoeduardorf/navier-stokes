@@ -1,0 +1,11 @@
+<Window x:Class="NavierStokes.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="clr-namespace:NavierStokes.App"
+        Title="Navier-Stokes na prática" Width="1360" Height="860" MinWidth="1080" MinHeight="700"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource Fundo}" FontFamily="Segoe UI" FontSize="13">
+    <TabControl x:Name="Abas" Margin="8">
+        <TabItem Header="Laboratório 2D"><l:AbaLaboratorio x:Name="Lab" /></TabItem>
+        <TabItem Header="O problema do milênio (3D)"><l:AbaMilenio x:Name="Milenio" /></TabItem>
+    </TabControl>
+</Window>

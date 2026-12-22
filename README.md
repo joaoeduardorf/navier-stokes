@@ -1,0 +1,43 @@
+# Navier-Stokes na prática
+
+Simulador interativo das equações de Navier-Stokes incompressíveis, em C# e WPF, sem dependências externas.
+Requer Windows e o SDK do .NET 11.
+
+```powershell
+dotnet run -c Release --project src/NavierStokes.App
+```
+
+## Laboratório 2D
+
+Seis experimentos: cilindro, asa, degrau, cavidade com tampa, Kelvin-Helmholtz e caixa livre.
+
+- **A equação no topo é interativa.** Clique num termo para ver onde ele age. A barra mostra a intensidade média, e a caixa de seleção tira o termo da equação.
+- **Reynolds** controla a disputa entre inércia e viscosidade.
+- **Mouse:** arrastar empurra o fluido, o botão direito desenha obstáculos, Shift + direito apaga e a roda muda o pincel.
+
+## O problema do milênio (3D)
+
+Simula o vórtice de Taylor-Green e acompanha a vorticidade máxima, a grandeza que teria de ir a infinito para a solução perder a suavidade.
+A curva fica tracejada quando a malha deixa de resolver as menores estruturas. A simulação ilustra o problema; não prova nada sobre ele.
+
+## Métodos
+
+| | 2D (`Fluido2D.cs`) | 3D (`Fluido3D.cs`) |
+|---|---|---|
+| Espaço | Malha deslocada, volumes finitos, limitador de Koren | Pseudoespectral, corte de 2/3 |
+| Tempo | Runge-Kutta 2 | Runge-Kutta 4 com fator integrante |
+| Pressão | Gradiente conjugado com multigrid | Projeção exata em Fourier |
+
+Limitações: os sólidos 2D têm contorno em degraus do tamanho da célula, e com Reynolds alto a malha borra os turbilhões mais finos.
+
+## Validação
+
+```powershell
+dotnet run -c Release --project src/NavierStokes.Validacao
+```
+
+Leva de um a alguns minutos, conforme a carga da máquina. Para rodar só uma parte, passe um trecho do título
+(`-- 3D`, `-- Cilindro`). Compara com soluções exatas (Taylor-Green 2D, fluxo ABC), com os dados de Ghia et al. (1982)
+para a cavidade, com a frequência de vórtices do cilindro e com o balanço de energia em 3D.
+
+`NavierStokes.App --captura <pasta>` percorre as cenas e salva uma imagem de cada.

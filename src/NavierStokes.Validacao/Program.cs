@@ -1,0 +1,150 @@
+using System.Text;
+using NavierStokes.Core;
+
+// Confere o simulador contra soluções exatas e resultados publicados. Sai com código 1 se algo falhar.
+// As partes são independentes e rodam ao mesmo tempo; cada uma escreve no seu próprio relatório.
+Console.OutputEncoding = Encoding.UTF8;
+var testes = new List<(string Titulo, Action<Relatorio> Teste)>
+{
+    ("Taylor-Green 2D: solução exata, decai com exp(−2νπ²t)", TaylorGreen2D),
+    ("Cavidade com tampa, Re 100: Ghia, Ghia e Shin (1982)", r => Cavidade(r, 100, 25, -0.21090, -0.24533, 0.17527)),
+    ("Cavidade com tampa, Re 1000: Ghia, Ghia e Shin (1982)", r => Cavidade(r, 1000, 45, -0.38289, -0.51550, 0.37095)),
+    ("Cilindro, Re 30: esteira estável", r => Cilindro(r, 30)),
+    ("Cilindro, Re 150: rua de von Kármán", r => Cilindro(r, 150)),
+    ("3D: fluxo ABC, solução exata que decai com exp(−νt)", FluxoAbc),
+    ("3D: Taylor-Green sem viscosidade", TaylorGreenEuler),
+    ("3D: Taylor-Green, balanço de energia em Re 100", r => TaylorGreen3D(r, 100)),
+    ("3D: Taylor-Green, balanço de energia em Re 400", r => TaylorGreen3D(r, 400)),
+};
+// Opcional: passe um trecho do título para rodar só essas partes. Ex.: "3D" ou "Cilindro".
+string filtro = args.Length > 0 ? args[0] : "";
+var partes = testes.Where(t => t.Titulo.Contains(filtro, StringComparison.OrdinalIgnoreCase)).Select(t => Rodar(t.Titulo, t.Teste)).ToList();
+if (partes.Count == 0) { Console.WriteLine($"Nenhuma parte contém \"{filtro}\"."); return 1; }
+bool tudoOk = true;
+foreach (var p in partes)
+{
+    var r = await p;
+    Console.Write(r.Texto);
+    tudoOk &= r.Ok;
+}
+Console.WriteLine(tudoOk ? "\nTudo conferiu." : "\nHouve falhas.");
+return tudoOk ? 0 : 1;
+
+static Task<Relatorio> Rodar(string titulo, Action<Relatorio> teste) => Task.Factory.StartNew(() =>
+{
+    var r = new Relatorio();
+    r.Texto.AppendLine(titulo);
+    teste(r);
+    return r;
+}, TaskCreationOptions.LongRunning);
+
+static void TaylorGreen2D(Relatorio r)
+{
+    double erroAnt = 0, ordem = 0;
+    foreach (int n in new[] { 16, 32, 64 })
+    {
+        var f = new Fluido2D(n, n, 1, Lateral.ParedeLisa, true) { Viscosidade = 0.01, ToleranciaDivergencia = 1e-8 };
+        double Ue(double x, double y) => Math.Sin(Math.PI * x) * Math.Cos(Math.PI * y);
+        f.DefinirVelocidade(Ue, (x, y) => -Ue(y, x));
+        while (f.Tempo < 1 - 1e-12) f.Passo(1 - f.Tempo);
+        double q = Math.Exp(-2 * 0.01 * Math.PI * Math.PI), soma = 0;
+        for (int j = 0; j < n; j++)
+            for (int i = 1; i < n; i++) soma += Math.Pow(f.U[f.I(i, j)] - q * Ue(i * f.H, (j + 0.5) * f.H), 2);
+        double erro = Math.Sqrt(soma / (n * n));
+        if (erroAnt > 0) ordem = Math.Log2(erroAnt / erro);
+        r.Nota($"malha {n,3}: erro {erro:0.00e+0}, ordem {ordem:0.00}");
+        erroAnt = erro;
+    }
+    r.Conferir("erro na malha 64", erroAnt, 0, 1e-4);
+    r.Conferir("ordem de convergência ≥ 2", Math.Min(ordem, 2), 2, 0.3);
+}
+
+static void Cavidade(Relatorio r, double re, double tempo, double uMin, double vMin, double vMax)
+{
+    var f = Cena.Todas[3].Criar(96);
+    f.Viscosidade = 1 / re;
+    while (f.Tempo < tempo) f.Passo();
+    double a = 0, b = 0, c = 0;
+    for (int k = 1; k < 400; k++)
+    {
+        a = Math.Min(a, f.VelocidadeEm(0.5, k / 400.0).U);
+        double v = f.VelocidadeEm(k / 400.0, 0.5).V;
+        b = Math.Min(b, v); c = Math.Max(c, v);
+    }
+    r.Conferir("menor u em x = 0,5", a, uMin, 0.015);
+    r.Conferir("menor v em y = 0,5", b, vMin, 0.015);
+    r.Conferir("maior v em y = 0,5", c, vMax, 0.015);
+}
+
+static void Cilindro(Relatorio r, double re)
+{
+    var cena = Cena.Todas[0];
+    var f = cena.Criar(96);
+    f.Viscosidade = cena.ViscosidadePara(re);
+    var freq = new Frequencimetro();
+    double clMin = 0, clMax = 0, cd = 0, q = 0.5 * Cena.DiametroCilindro; int n = 0;
+    while (f.Tempo < 20)
+    {
+        f.Passo();
+        var (fx, fy) = f.ForcaNosSolidos();
+        freq.Amostra(f.Tempo, fy / q);
+        if (f.Tempo < 15) continue;
+        clMin = Math.Min(clMin, fy / q); clMax = Math.Max(clMax, fy / q); cd += fx / q; n++;
+    }
+    double amp = (clMax - clMin) / 2, div = 0;
+    for (int j = 0; j < f.Ny; j++) for (int i = 0; i < f.Nx; i++) div = Math.Max(div, Math.Abs(f.Divergencia(i, j)));
+    r.Nota($"Cd médio {cd / n:0.00}, |div u| máximo {div:0.0e+0}");
+    r.Conferir("divergência residual", div, 0, 5e-3);
+    if (re < 47) { r.Conferir("amplitude da sustentação", amp, 0, 0.02); return; }
+    r.Conferir("amplitude da sustentação", amp, 0.65, 0.35);
+    // Sem confinamento, St ≈ 0,18; as paredes (15% de bloqueio) aceleram o fluxo e aumentam o valor.
+    r.Conferir("número de Strouhal", (freq.Frequencia ?? 0) * Cena.DiametroCilindro, 0.20, 0.03);
+}
+
+static void FluxoAbc(Relatorio r)
+{
+    var f = new Fluido3D(32, 0.1);
+    f.Definir((x, y, z) => (Math.Sin(z) + Math.Cos(y), Math.Sin(x) + Math.Cos(z), Math.Sin(y) + Math.Cos(x)));
+    double e0 = f.Energia;
+    while (f.Tempo < 2 - 1e-12) f.Passo(2 - f.Tempo);
+    r.Conferir("energia em t = 2", f.Energia / e0, Math.Exp(-0.4), 1e-6);
+}
+
+static void TaylorGreenEuler(Relatorio r)
+{
+    var f = Fluido3D.TaylorGreen(64, 0);
+    r.Conferir("energia inicial", f.Energia, 0.125, 1e-12);
+    r.Conferir("enstrofia inicial", f.Enstrofia, 0.375, 1e-12);
+    r.Conferir("vorticidade máxima inicial", f.VorticidadeMaxima, 2, 1e-6);
+    while (f.Tempo < 3) f.Passo();
+    r.Conferir("energia conservada em t = 3", f.Energia, 0.125, 1e-5);
+}
+
+static void TaylorGreen3D(Relatorio r, double re)
+{
+    var f = Fluido3D.TaylorGreen(64, 1 / re);
+    double e0 = f.Energia, dissipada = 0, wMax = 0; double? perdeu = null;
+    while (f.Tempo < 10)
+    {
+        double t = f.Tempo, z = f.Enstrofia;
+        f.Passo();
+        dissipada += (f.Tempo - t) * (z + f.Enstrofia) / re;
+        wMax = Math.Max(wMax, f.VorticidadeMaxima);
+        if (!f.Resolvido) perdeu ??= f.Tempo;
+    }
+    r.Nota($"|ω| máxima {wMax:0.0}; malha 64³ insuficiente a partir de t = {perdeu?.ToString("0.0") ?? "nunca"}");
+    r.Conferir("energia perdida = 2ν∫enstrofia", e0 - f.Energia, dissipada, 2e-4);
+}
+
+sealed class Relatorio
+{
+    public StringBuilder Texto { get; } = new();
+    public bool Ok { get; private set; } = true;
+    public void Nota(string s) => Texto.AppendLine($"        {s}");
+    public void Conferir(string nome, double obtido, double esperado, double tolerancia)
+    {
+        bool ok = Math.Abs(obtido - esperado) <= tolerancia;
+        Ok &= ok;
+        Texto.AppendLine($"  {(ok ? "ok   " : "FALHA")} {nome,-34} obtido {obtido,9:0.00000}  esperado {esperado,9:0.00000}  tolerância {tolerancia:0.0e+0}");
+    }
+}

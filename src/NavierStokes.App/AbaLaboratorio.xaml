@@ -1,0 +1,65 @@
+<UserControl x:Class="NavierStokes.App.AbaLaboratorio"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:NavierStokes.App">
+    <Grid Margin="12">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="300" />
+        </Grid.ColumnDefinitions>
+        <Grid Margin="0,0,18,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="150" />
+            </Grid.RowDefinitions>
+            <!-- A equação: cada termo é um botão, um medidor e um interruptor -->
+            <Grid x:Name="Equacao" Margin="0,0,0,12" />
+            <l:TelaCampo x:Name="Tela" Grid.Row="1" />
+            <DockPanel Grid.Row="2" Margin="0,8,0,10" Height="24">
+                <StackPanel x:Name="Legenda" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="LegMin" Foreground="{StaticResource TintaSuave}" />
+                    <Rectangle x:Name="LegBarra" Width="160" Height="10" Margin="8,0" RadiusX="2" RadiusY="2" />
+                    <TextBlock x:Name="LegMax" Foreground="{StaticResource TintaSuave}" />
+                </StackPanel>
+                <TextBlock x:Name="Leitura" Foreground="{StaticResource TintaSuave}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+            <UniformGrid Grid.Row="3" Rows="1">
+                <l:Grafico x:Name="G1" Margin="0,0,14,0" />
+                <l:Grafico x:Name="G2" Margin="7,0,7,0" />
+                <l:Grafico x:Name="G3" Margin="14,0,0,0" />
+            </UniformGrid>
+        </Grid>
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,12,0">
+                <TextBlock Text="Experimento" Style="{StaticResource Rotulo}" Margin="0,0,0,4" />
+                <ComboBox x:Name="Cenas" HorizontalAlignment="Stretch" DisplayMemberPath="Nome" />
+                <TextBlock x:Name="OQueVer" Style="{StaticResource Nota}" Margin="0,8,0,0" />
+                <TextBlock x:Name="Experimente" Style="{StaticResource Nota}" Foreground="{StaticResource Tinta}" Margin="0,8,0,0" />
+
+                <TextBlock x:Name="RotuloRe" Style="{StaticResource Rotulo}" />
+                <Slider x:Name="Reynolds" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05" />
+                <TextBlock x:Name="RegimeRe" Style="{StaticResource Nota}" />
+
+                <TextBlock Text="O que mostrar" Style="{StaticResource Rotulo}" />
+                <ComboBox x:Name="Vistas" HorizontalAlignment="Stretch" />
+                <CheckBox x:Name="Tracos" Content="Partículas marcadoras" IsChecked="True" Margin="0,8,0,0" />
+
+                <TextBlock Text="Malha" Style="{StaticResource Rotulo}" />
+                <ComboBox x:Name="Malhas" HorizontalAlignment="Stretch" />
+
+                <UniformGrid Rows="1" Margin="0,16,0,0">
+                    <Button x:Name="Pausar" Content="Pausar" HorizontalAlignment="Stretch" Margin="0,0,4,0" />
+                    <Button x:Name="Reiniciar" Content="Reiniciar" HorizontalAlignment="Stretch" Margin="4,0,0,0" />
+                </UniformGrid>
+
+                <TextBlock Text="Mouse" Style="{StaticResource Rotulo}" />
+                <TextBlock Style="{StaticResource Nota}">
+                    Arrastar: empurra o fluido<LineBreak />Botão direito: desenha obstáculo<LineBreak />Shift + direito: apaga obstáculo<LineBreak />Roda: tamanho do pincel
+                </TextBlock>
+                <TextBlock x:Name="Avisos" Style="{StaticResource Nota}" Foreground="#A33A1E" Margin="0,10,0,0" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>
