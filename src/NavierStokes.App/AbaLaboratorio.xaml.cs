@@ -14,7 +14,9 @@ public partial class AbaLaboratorio : UserControl
         ("Corante", Vista.Corante), ("Velocidade |u|", Vista.Rapidez), ("Vorticidade (rotação)", Vista.Vorticidade), ("Pressão p", Vista.Pressao),
         ("Termo: variação ∂u/∂t", Vista.TermoTempo), ("Termo: convecção (u·∇)u", Vista.TermoConveccao),
         ("Termo: pressão ∇p", Vista.TermoPressao), ("Termo: viscosidade ν∇²u", Vista.TermoViscoso),
+        ("Termo: empuxo f", Vista.TermoEmpuxo), ("Temperatura", Vista.Temperatura), // só nas cenas térmicas
     ];
+    private const int VistasComuns = 8;
     private static readonly int[] TamanhosMalha = [64, 96, 128, 192, 256, 384];
 
     private readonly Laboratorio _lab = new();
@@ -23,7 +25,7 @@ public partial class AbaLaboratorio : UserControl
     private static readonly Brush PincelA = new SolidColorBrush(CorA), PincelB = new SolidColorBrush(CorB);
 
     // Primeiro índice: 0 = simulação A, 1 = simulação B.
-    private readonly Border[,] _barras = new Border[2, 4];
+    private readonly Border[,] _barras = new Border[2, 5];
     private readonly CheckBox[,] _chaves = new CheckBox[2, 3];
     private readonly Serie[,] _series = new Serie[2, 3];
     private readonly List<Action<bool>> _aoComparar = [];
@@ -51,7 +53,7 @@ public partial class AbaLaboratorio : UserControl
         InitializeComponent();
         MontarEquacao();
         Cenas.ItemsSource = Cena.Todas;
-        Vistas.ItemsSource = NomesVistas.Select(v => v.Nome).ToList();
+        Vistas.ItemsSource = NomesVistas.Take(VistasComuns).Select(v => v.Nome).ToList();
         Malhas.ItemsSource = TamanhosMalha.Select(n => $"{n} células na altura").ToList();
         Cenas.SelectedIndex = 0; Vistas.SelectedIndex = 0;
         string? placa = AceleradorGpu.PlacaDisponivel();
@@ -69,7 +71,7 @@ public partial class AbaLaboratorio : UserControl
 
         Cenas.SelectionChanged += (_, _) => TrocarCena();
         Malhas.SelectionChanged += (_, _) => Recriar();
-        Vistas.SelectionChanged += (_, _) => _lab.Vista = NomesVistas[Vistas.SelectedIndex].Vista;
+        Vistas.SelectionChanged += (_, _) => { if (Vistas.SelectedIndex >= 0) _lab.Vista = NomesVistas[Vistas.SelectedIndex].Vista; };
         Reynolds.ValueChanged += (_, _) => { AtualizarRe(); if (!_montando) _lab.DefinirReynolds(0, ReA); };
         ReynoldsB.ValueChanged += (_, _) => { AtualizarRe(); if (!_montando) _lab.DefinirReynolds(1, ReB); };
         foreach (var s in new[] { Angulo, AnguloB }) { s.Minimum = Cena.AnguloMinimo; s.Maximum = Cena.AnguloMaximo; s.Value = Cena.AnguloInicial; }
@@ -154,9 +156,25 @@ public partial class AbaLaboratorio : UserControl
             }
             else if (!operador)
             {
-                var vao = new Border { Height = 13 }; // mesma altura das barras dos outros termos
+                // f: nas cenas térmicas é o empuxo, com barras; nas outras só existe enquanto o mouse empurra.
+                var barras = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
+                for (int k = 0; k < 2; k++)
+                {
+                    _barras[k, 4] = new Border { Height = 5, CornerRadius = new(2.5), HorizontalAlignment = HorizontalAlignment.Left, Background = k == 0 ? PincelA : PincelB };
+                    barras.Children.Add(new Border { Height = 5, CornerRadius = new(2.5), Background = (Brush)FindResource("Fio"), Child = _barras[k, 4], Margin = new(6, k == 0 ? 2 : 0, 6, k == 0 ? 3 : 5) });
+                }
+                var vao = new Border { Child = barras, Height = 13, ClipToBounds = true }; // mesma altura das barras dos outros termos
                 pilha.Children.Add(vao);
-                _aoComparar.Add(sim => vao.Height = sim ? 20 : 13);
+                simbolo.MouseLeftButtonDown += (_, _) => { if (CenaAtual.Termica) Vistas.SelectedIndex = Array.FindIndex(NomesVistas, v => v.Vista == Vista.TermoEmpuxo); };
+                _arrumarF = () =>
+                {
+                    bool termica = CenaAtual.Termica;
+                    vao.Height = Comparando ? 20 : 13;
+                    barras.Visibility = termica ? Visibility.Visible : Visibility.Hidden;
+                    ((UIElement)barras.Children[1]).Visibility = Comparando ? Visibility.Visible : Visibility.Hidden;
+                    ((TextBlock)pilha.Children[2]).Text = termica ? "empuxo do calor" : "seu mouse";
+                    simbolo.Cursor = termica ? Cursors.Hand : null;
+                };
             }
             if (it.Termo is { } t)
             {
@@ -189,6 +207,8 @@ public partial class AbaLaboratorio : UserControl
             Equacao.Children.Add(pilha);
         }
     }
+
+    private Action _arrumarF = () => { };
 
     private static TextBlock Letra(string s, Brush cor) => new() { Text = s, Foreground = cor, FontWeight = FontWeights.SemiBold };
     private bool Ligado(int qual, Termo t) => _chaves[qual, (int)t].IsChecked == true;
@@ -236,6 +256,7 @@ public partial class AbaLaboratorio : UserControl
     private void EscolherGraficos()
     {
         bool asa = CenaAtual.ComAngulo, sim = Comparando;
+        _arrumarF();
         PainelAngulo.Visibility = PainelAnguloB.Visibility = Varrer.Visibility = asa ? Visibility.Visible : Visibility.Collapsed;
         G3.Series.Clear();
         G3.Legenda = asa;
@@ -257,7 +278,7 @@ public partial class AbaLaboratorio : UserControl
 
     private void AtualizarEtiquetas()
     {
-        string Texto(int k, double re) => $"{"AB"[k]}   Re {re:#,0}" + (CenaAtual.ComAngulo ? $", {(k == 0 ? Angulo : AnguloB).Value:0.#}°" : "") + string.Concat(
+        string Texto(int k, double re) => $"{"AB"[k]}   {CenaAtual.SiglaControle} {re:#,0}" + (CenaAtual.ComAngulo ? $", {(k == 0 ? Angulo : AnguloB).Value:0.#}°" : "") + string.Concat(
             new[] { (Termo.Conveccao, "convecção"), (Termo.Pressao, "pressão"), (Termo.Viscosidade, "viscosidade") }
                 .Where(t => !Ligado(k, t.Item1)).Select(t => $", sem {t.Item2}"));
         Tela.Etiqueta = Comparando ? Texto(0, ReA) : "";
@@ -273,7 +294,12 @@ public partial class AbaLaboratorio : UserControl
         Reynolds.Value = PosicaoDe(c.ReInicial); ReynoldsB.Value = PosicaoDe(c.ReComparar);
         AtualizarRe();
         _montando = false;
-        (G1.Titulo, G2.Titulo) = c.Aerodinamica ? ("Coeficiente de arrasto", "Coeficiente de sustentação") : ("Energia cinética", "Enstrofia ½∫ω²");
+        (G1.Titulo, G2.Titulo) = c.Aerodinamica ? ("Coeficiente de arrasto", "Coeficiente de sustentação") : ("Energia cinética", c.Termica ? "Nusselt: calor transportado" : "Enstrofia ½∫ω²");
+        // Temperatura é a vista natural das cenas térmicas e não existe nas outras.
+        int vista = c.Termica ? NomesVistas.Length - 1 : Math.Min(Vistas.SelectedIndex, NomesVistas.Length);
+        if (!c.Termica && vista >= VistasComuns) vista = 0;
+        Vistas.ItemsSource = NomesVistas.Take(c.Termica ? NomesVistas.Length : VistasComuns).Select(v => v.Nome).ToList();
+        Vistas.SelectedIndex = vista;
         EscolherGraficos();
         G1.Formato = c.Aerodinamica ? "0.00" : "0.0000";
         Recriar();
@@ -283,9 +309,9 @@ public partial class AbaLaboratorio : UserControl
 
     private void AtualizarRe()
     {
-        RotuloRe.Text = Comparando ? $"Reynolds de A: {ReA:#,0}" : $"Número de Reynolds: {ReA:#,0}";
+        RotuloRe.Text = Comparando ? $"{CenaAtual.NomeControle} de A: {ReA:#,0}" : $"Número de {CenaAtual.NomeControle}: {ReA:#,0}";
         RotuloRe.Foreground = Comparando ? PincelA : (Brush)FindResource("Tinta");
-        RotuloReB.Text = $"Reynolds de B: {ReB:#,0}"; RotuloReB.Foreground = PincelB;
+        RotuloReB.Text = $"{CenaAtual.NomeControle} de B: {ReB:#,0}"; RotuloReB.Foreground = PincelB;
         RegimeRe.Text = Regime(ReA); RegimeReB.Text = Regime(ReB);
         RotuloAngulo.Text = $"Ângulo de ataque{(Comparando ? " de A" : "")}: {Angulo.Value:0.#}°"; RotuloAngulo.Foreground = RotuloRe.Foreground;
         RotuloAnguloB.Text = $"Ângulo de ataque de B: {AnguloB.Value:0.#}°"; RotuloAnguloB.Foreground = PincelB;
@@ -294,7 +320,8 @@ public partial class AbaLaboratorio : UserControl
 
     private string Regime(double re) =>
         $"Viscosidade ν = {CenaAtual.ViscosidadePara(re):0.#####}. " +
-        (re < 50 ? "O atrito manda: escoamento calmo." : re < 1000 ? "Inércia e atrito disputam." : "A inércia manda: turbilhões finos, que a malha pode borrar.");
+        (CenaAtual.Termica ? re < 1708 ? "O calor só se difunde: nada se move." : re < 1e5 ? "O empuxo vence: rolos regulares." : "Plumas finas, que a malha pode borrar." :
+        re < 50 ? "O atrito manda: escoamento calmo." : re < 1000 ? "Inércia e atrito disputam." : "A inércia manda: turbilhões finos, que a malha pode borrar.");
 
     private void AoMover(Point p, MouseEventArgs e)
     {
@@ -331,7 +358,7 @@ public partial class AbaLaboratorio : UserControl
         {
             double[] termos = quadros[k].Termos;
             double maior = Math.Max(termos.Max(), 1e-9);
-            for (int t = 0; t < 4; t++)
+            for (int t = 0; t < 5; t++)
                 _barras[k, t].Width = Math.Max(0, ((FrameworkElement)_barras[k, t].Parent).ActualWidth * termos[t] / maior);
         }
 
@@ -339,7 +366,7 @@ public partial class AbaLaboratorio : UserControl
         Legenda.Visibility = v == Vista.Corante ? Visibility.Hidden : Visibility.Visible;
         if (v != Vista.Corante)
         {
-            LegBarra.Fill = q.Minimo < 0 ? Divergente : Sequencial;
+            LegBarra.Fill = q.Minimo < 0 || v == Vista.Temperatura ? Divergente : Sequencial;
             LegMin.Text = q.Minimo.ToString("0.##"); LegMax.Text = q.Maximo.ToString("0.##");
         }
         // Um valor de cada simulação, ou só o número quando não há comparação.
@@ -356,7 +383,7 @@ public partial class AbaLaboratorio : UserControl
             // Nas cenas aerodinâmicas a partida súbita gera um pico de pressão que esmagaria a escala.
             if (a.Serie != _serie || a.Qual >= quadros.Length || (aero && a.Tempo < 0.4)) continue;
             Juntar(_series[a.Qual, 0], a.Tempo, aero ? a.Arrasto : a.Energia);
-            Juntar(_series[a.Qual, 1], a.Tempo, aero ? a.Sustentacao : a.Enstrofia);
+            Juntar(_series[a.Qual, 1], a.Tempo, aero ? a.Sustentacao : CenaAtual.Termica ? a.Nusselt : a.Enstrofia);
             Juntar(_series[a.Qual, 2], a.Tempo, aero ? a.Enstrofia : a.Conveccao);
             novo = true;
         }
@@ -456,6 +483,26 @@ public partial class AbaLaboratorio : UserControl
         await Varredura("asa-varredura-comparada");
         Comparar.IsChecked = false; AlternarComparacao();
     }
+
+    public async Task DemonstrarCalor(Action<string> salvar)
+    {
+        Malhas.SelectedIndex = Array.IndexOf(TamanhosMalha, 128);
+        Cenas.SelectedIndex = CenaTermica;
+        await Task.Delay(24000);
+        salvar("calor-temperatura");
+        Vistas.SelectedIndex = Array.FindIndex(NomesVistas, v => v.Vista == Vista.TermoEmpuxo);
+        await Task.Delay(1000);
+        salvar("calor-empuxo");
+        Comparar.IsChecked = true; AlternarComparacao();
+        Vistas.SelectedIndex = NomesVistas.Length - 1;
+        await Task.Delay(24000);
+        salvar("calor-comparado");
+        Comparar.IsChecked = false; AlternarComparacao();
+        Cenas.SelectedIndex = 0; // ao sair da cena, a vista de temperatura não pode sobrar
+        await Task.Delay(1000);
+        salvar("calor-depois");
+    }
+    private static int CenaTermica => Cena.Todas.ToList().FindIndex(c => c.Termica);
 
     public async Task DemonstrarComparacao(Action<string> salvar)
     {

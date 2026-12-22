@@ -15,8 +15,11 @@ var testes = new List<(string Titulo, Action<Relatorio> Teste)>
     ("Bordas: vórtice num cilindro, solução exata", VorticeNoCilindro),
     ("Bordas: cilindro num canal, Schäfer e Turek (1996), Re 20", r => SchaferTurek(r, 64, false)),
     ("Asa: simetria e efeito do ângulo, Re 300", AnguloDaAsa),
+    ("Calor: início da convecção, Rayleigh crítico da teoria linear", RayleighCritico),
+    ("Calor: Nusselt de Clever e Busse (1974)", r => { Nusselt(r, 5000, 2.116, false); Nusselt(r, 10000, 2.661, false); }),
+    ("GPU: Nusselt de Clever e Busse (1974)", r => Nusselt(r, 10000, 2.661, true)),
     ("GPU: cilindro num canal, Schäfer e Turek (1996), Re 20", r => SchaferTurek(r, 128, true)),
-    ("GPU: mesma solução que a CPU nas seis cenas", CompararGpu),
+    ("GPU: mesma solução que a CPU em todas as cenas", CompararGpu),
     ("GPU: cavidade com tampa, Re 1000", r => Cavidade(r, 1000, 45, -0.38289, -0.51550, 0.37095, true)),
     ("GPU: cilindro, Re 150", r => Cilindro(r, 150, true)),
     ("3D: fluxo ABC, solução exata que decai com exp(−νt)", FluxoAbc),
@@ -171,6 +174,39 @@ static void AnguloDaAsa(Relatorio r)
     r.Conferir("mesmo arrasto a 8° e −8°", sobe.Cd - desce.Cd, 0, 5e-3);
 }
 
+static Fluido2D PlacasAquecidas(int ny, double ra, double amplitude)
+{
+    // Largura de um par de rolos com o comprimento de onda mais instável, ~2 alturas.
+    var f = new Fluido2D(2 * ny, ny, 1, Lateral.Periodica, false) { ComCalor = true, Prandtl = 0.71, Viscosidade = Math.Sqrt(0.71 / ra), ToleranciaDivergencia = 1e-4 };
+    f.DefinirTemperatura((x, y) => 1 - y + amplitude * Math.Sin(Math.PI * y) * Math.Cos(Math.PI * x));
+    return f;
+}
+
+/// Uma perturbação minúscula morre abaixo do Rayleigh crítico e cresce acima. O zero da taxa de crescimento é o valor crítico.
+static void RayleighCritico(Relatorio r)
+{
+    static double Taxa(double ra)
+    {
+        var f = PlacasAquecidas(32, ra, 0.002);
+        while (f.Tempo < 25) f.Passo();
+        double t = f.Tempo, e = f.Integrais().Energia;
+        while (f.Tempo < 45) f.Passo();
+        return 0.5 * Math.Log(f.Integrais().Energia / e) / (f.Tempo - t);
+    }
+    double a = Taxa(1650), b = Taxa(1760);
+    r.Nota($"taxa de crescimento {a:0.0000} em Ra 1650 e {b:0.0000} em Ra 1760");
+    r.Conferir("Rayleigh crítico", 1650 - 110 * a / (b - a), 1707.76, 15);
+}
+
+static void Nusselt(Relatorio r, double ra, double esperado, bool gpu)
+{
+    if (gpu && SemGpu(r)) return;
+    var f = PlacasAquecidas(gpu ? 64 : 32, ra, 0.1);
+    using var placa = gpu ? new AceleradorGpu(f) : null;
+    while (f.Tempo < 50) if (placa is null) f.Passo(); else placa.Avancar(40);
+    r.Conferir($"Nusselt, Ra {ra:0}", f.Nusselt(), esperado, 0.02);
+}
+
 static void SchaferTurek(Relatorio r, int ny, bool gpu)
 {
     if (gpu && SemGpu(r)) return;
@@ -213,7 +249,11 @@ static void CompararGpu(Relatorio r)
         }
         double soma = 0;
         for (int j = 0; j < a.Ny; j++)
-            for (int i = 0; i < a.Nx; i++) { int k = a.I(i, j); soma += Math.Pow(a.U[k] - b.U[k], 2) + Math.Pow(a.V[k] - b.V[k], 2); }
+            for (int i = 0; i < a.Nx; i++)
+            {
+                int k = a.I(i, j);
+                soma += Math.Pow(a.U[k] - b.U[k], 2) + Math.Pow(a.V[k] - b.V[k], 2) + Math.Pow(a.Temperatura[k] - b.Temperatura[k], 2);
+            }
         r.Conferir($"{cena.Nome}: diferença média", Math.Sqrt(soma / (a.Nx * a.Ny)), 0, 1e-3);
     }
 }

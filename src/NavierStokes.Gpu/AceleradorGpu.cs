@@ -5,7 +5,7 @@ namespace NavierStokes.Gpu;
 
 /// <summary>
 /// Avança um <see cref="Fluido2D"/> na placa de vídeo. O Fluido2D continua dono do estado: antes de cada lote
-/// a GPU recebe o que mudou na CPU (mouse, pincel, cena), e ao fim devolve velocidade, pressão e corante.
+/// a GPU recebe o que mudou na CPU (mouse, pincel, cena), e ao fim devolve velocidade, pressão, corante e temperatura.
 /// </summary>
 public sealed class AceleradorGpu : IDisposable
 {
@@ -61,7 +61,7 @@ public sealed class AceleradorGpu : IDisposable
         (_geoU, _geoV) = (RO<float4>(_n), RO<float4>(_n));
         _cor = Guardar(_gpu.AllocateReadWriteBuffer<float4>(_nx * _ny)); _corTmp = Guardar(_gpu.AllocateReadWriteBuffer<float4>(_nx * _ny));
         _entrada = RO<float4>(_ny);
-        int pacote = 2 * _n + f.Solver.P.Length + 3 * _nx * _ny;
+        int pacote = 2 * _n + f.Solver.P.Length + 4 * _nx * _ny;
         _pacote = RW(pacote); _leitura = Guardar(_gpu.AllocateReadBackBuffer<float>(pacote)); _tmpPacote = new float[pacote];
         _tmp = new float[_n]; _tmpP = new float[total]; _tmpGeo = new float4[_n]; _tmpCor = new float4[_nx * _ny];
     }
@@ -109,7 +109,7 @@ public sealed class AceleradorGpu : IDisposable
                 for (int i = 0; i < _nx; i++)
                 {
                     int k = _f.I(i, j);
-                    _tmpCor[j * _nx + i] = new((float)_f.Corante[0][k], (float)_f.Corante[1][k], (float)_f.Corante[2][k], 0);
+                    _tmpCor[j * _nx + i] = new((float)_f.Corante[0][k], (float)_f.Corante[1][k], (float)_f.Corante[2][k], (float)_f.Temperatura[k]);
                 }
             _cor.CopyFrom(_tmpCor);
         }
@@ -163,7 +163,8 @@ public sealed class AceleradorGpu : IDisposable
         Contorno(in ctx, _u2b, _v2b);
         ((_u, _v), (_u2b, _v2b)) = ((_u2b, _v2b), (_u, _v));
 
-        ctx.For(_nx, _ny, new Transportar(_u, _v, _cor, _corTmp, _entrada, _geoU, _geoV, _nx, _ny, _s, _lados, dt / (float)_f.H));
+        ctx.For(_nx, _ny, new Transportar(_u, _v, _cor, _corTmp, _entrada, _geoU, _geoV, _nx, _ny, _s, _lados, dt / (float)_f.H,
+            _f.ComCalor ? 1 : 0, (float)(_f.Difusividade / _f.H)));
         ctx.Barrier(_corTmp);
         (_cor, _corTmp) = (_corTmp, _cor);
     }
@@ -179,8 +180,8 @@ public sealed class AceleradorGpu : IDisposable
     private void Estagio(ref readonly ComputeContext ctx, ReadWriteBuffer<float> u, ReadWriteBuffer<float> v,
         ReadWriteBuffer<float> uDest, ReadWriteBuffer<float> vDest, float w, float dt)
     {
-        ctx.For(_nx + 1, _ny + 1, new Estagio(u, v, _u, _v, uDest, vDest, _x, _fx, _fy, _geoU, _geoV, _nx, _ny, _s, _u0, _u1, _periodico,
-            (float)_f.H, _f.ComViscosidade ? (float)_f.Viscosidade : 0, _f.ComConveccao ? 1 : 0, _f.ComPressao ? 1 : 0, dt, w));
+        ctx.For(_nx + 1, _ny + 1, new Estagio(u, v, _u, _v, uDest, vDest, _x, _fx, _fy, _cor, _geoU, _geoV, _nx, _ny, _s, _u0, _u1, _periodico,
+            (float)_f.H, _f.ComViscosidade ? (float)_f.Viscosidade : 0, _f.ComConveccao ? 1 : 0, _f.ComPressao ? 1 : 0, _f.ComCalor ? 1 : 0, dt, w));
         ctx.Barrier(uDest); ctx.Barrier(vDest);
     }
 
@@ -239,9 +240,9 @@ public sealed class AceleradorGpu : IDisposable
         {
             for (int k = j * _s; k < (j + 1) * _s; k++) { _f.U[k] = t[k]; _f.V[k] = t[_n + k]; }
             if (j >= _ny) return;
-            for (int i = 0, q = oCor + 3 * j * _nx, k = _f.I(0, j); i < _nx; i++, q += 3, k++)
+            for (int i = 0, q = oCor + 4 * j * _nx, k = _f.I(0, j); i < _nx; i++, q += 4, k++)
             {
-                _f.Corante[0][k] = t[q]; _f.Corante[1][k] = t[q + 1]; _f.Corante[2][k] = t[q + 2];
+                _f.Corante[0][k] = t[q]; _f.Corante[1][k] = t[q + 1]; _f.Corante[2][k] = t[q + 2]; _f.Temperatura[k] = t[q + 3];
             }
         });
         // Sem saída, a pressão é definida a menos de uma constante, que derivaria até consumir a precisão simples.

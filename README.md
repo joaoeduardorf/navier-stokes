@@ -10,13 +10,15 @@ dotnet run -c Release --project src/NavierStokes.App
 
 ## Laboratório 2D
 
-Seis experimentos: cilindro, asa, degrau, cavidade com tampa, Kelvin-Helmholtz e caixa livre.
+Sete experimentos: cilindro, asa, degrau, cavidade com tampa, Kelvin-Helmholtz, caixa livre e fluido aquecido por baixo.
 
 - **A equação no topo é interativa.** Clique num termo para ver onde ele age. A barra mostra a intensidade média, e a caixa de seleção tira o termo da equação.
 - **Reynolds** controla a disputa entre inércia e viscosidade.
 - **Comparar duas simulações** roda A e B em sincronia, cada uma com o seu Reynolds e os seus termos. As duas partem do mesmo
   estado, usam a mesma escala de cor e recebem os mesmos gestos do mouse.
 - **Asa:** o ângulo de ataque muda com o fluido em movimento. **Varrer ângulos** mede a sustentação e o arrasto médios de 0° a 30°.
+- **Aquecido por baixo:** o fluido quente sobe e forma células de convecção. O controle é o número de Rayleigh, e o gráfico de
+  Nusselt mostra quantas vezes mais calor passa do que se o fluido estivesse parado.
 - **Mouse:** arrastar empurra o fluido, o botão direito desenha obstáculos, Shift + direito apaga e a roda muda o pincel.
 
 ## O problema do milênio (3D)
@@ -39,6 +41,8 @@ Os obstáculos 2D são descritos pela distância até a superfície. Nas célula
 de cada face e o atrito usa a distância real, então o contorno é liso mesmo em malhas grossas. A força sobre eles vem do
 balanço de quantidade de movimento ao redor.
 
+A temperatura entra pela aproximação de Boussinesq: ela só altera o peso do fluido (Prandtl 0,71, o do ar).
+
 Limitações: com Reynolds alto a malha borra os turbilhões mais finos. A asa está num túnel estreito e com Re de até 5000, então a
 curva por ângulo não é a de um avião: não há o estol brusco, e acima de 20° as médias ainda variam de uma medição para outra.
 
@@ -49,8 +53,9 @@ dotnet run -c Release --project src/NavierStokes.Validacao
 ```
 
 Leva de um a alguns minutos, conforme a carga da máquina. Para rodar só uma parte, passe um trecho do título
-(`-- 3D`, `-- Asa`, `-- Cilindro`, `-- GPU`). Compara com soluções exatas (Taylor-Green 2D, fluxo ABC), com os dados de Ghia et al. (1982)
-para a cavidade, com o arrasto e a sustentação de Schäfer e Turek (1996) e a frequência de vórtices para o cilindro, e com o balanço de energia em 3D.
+(`-- 3D`, `-- Calor`, `-- Asa`, `-- Cilindro`, `-- GPU`). Compara com soluções exatas (Taylor-Green 2D, fluxo ABC), com os dados de Ghia et al. (1982)
+para a cavidade, com o arrasto e a sustentação de Schäfer e Turek (1996) e a frequência de vórtices para o cilindro, com o Rayleigh crítico e o Nusselt de Clever e Busse (1974) para a
+convecção, e com o balanço de energia em 3D.
 
 `NavierStokes.App --captura <pasta>` percorre as telas e salva uma imagem de cada. Para capturar só uma parte, acrescente
-`cenas`, `asa`, `comparar` ou `3d`.
+`cenas`, `asa`, `calor`, `comparar` ou `3d`.

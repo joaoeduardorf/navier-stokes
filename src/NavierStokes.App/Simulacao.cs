@@ -14,7 +14,7 @@ internal sealed class Simulacao : IDisposable
     private readonly Fluido2D _f;
     private readonly Frequencimetro _freq = new();
     private readonly double[][] _termos;
-    private readonly double[] _rms = new double[4], _campo, _amostra;
+    private readonly double[] _rms = new double[5], _campo, _amostra;
     private AceleradorGpu? _gpu;
 
     private const int NTracos = 700, Cauda = 9;
@@ -29,7 +29,7 @@ internal sealed class Simulacao : IDisposable
         _cena = cena;
         _f = cena.Criar(malha);
         DefinirReynolds(reynolds);
-        _termos = [.. Enumerable.Range(0, 4).Select(_ => new double[_f.U.Length])];
+        _termos = [.. Enumerable.Range(0, 5).Select(_ => new double[_f.U.Length])];
         _campo = new double[_f.Nx * _f.Ny];
         _amostra = new double[(_campo.Length + 6) / 7];
         for (int n = 0; n < NTracos; n++) Renascer(n);
@@ -225,7 +225,7 @@ internal sealed class Simulacao : IDisposable
         var f = _f;
         int nx = f.Nx, ny = f.Ny;
         f.CalcularTermos(_termos);
-        for (int t = 0; t < 4; t++)
+        for (int t = 0; t < 5; t++)
         {
             double s = 0;
             foreach (double x in _termos[t]) s += x * x;
@@ -247,9 +247,11 @@ internal sealed class Simulacao : IDisposable
                     Vista.Rapidez => f.Rapidez(i, j),
                     Vista.Vorticidade => f.Vorticidade(i, j),
                     Vista.Pressao => f.Pressao(i, j) - mediaP,
+                    Vista.Temperatura => f.Temperatura[f.I(i, j)],
                     _ => _termos[vista - Vista.TermoTempo][f.I(i, j)],
                 };
         });
+        if (vista == Vista.Temperatura) return 1; // escala fixa: de 0 no teto a 1 no piso
         // Percentil 98, para um pico isolado não apagar o resto.
         for (int i = 0, k = 0; k < _campo.Length; k += 7) _amostra[i++] = Math.Abs(_campo[k]);
         Array.Sort(_amostra);
@@ -278,7 +280,7 @@ internal sealed class Simulacao : IDisposable
         else
         {
             bool sinal = vista is Vista.Vorticidade or Vista.Pressao;
-            var pal = sinal ? Paleta.Divergente : Paleta.Sequencial;
+            var pal = sinal || vista == Vista.Temperatura ? Paleta.Divergente : Paleta.Sequencial;
             max = escala; min = sinal ? -escala : 0;
             double piso = min, faixa = max - min;
             Parallel.For(0, ny, j =>
@@ -299,8 +301,8 @@ internal sealed class Simulacao : IDisposable
         var (en, z) = f.Integrais();
         var (fx, fy) = f.ForcaNosSolidos();
         double q = 0.5 * _cena.Comprimento;
-        return new Quadro(nx, ny, f.Largura, f.Altura, px, comTracos ? DesenharTracos(min < 0) : null, DesenharSolidos(), f.Tempo, ritmo, en, z, fx / q, fy / q,
-            _freq.Frequencia * _cena.Comprimento, [.. _rms], min, max, sonda, serie, Curva, Angulo);
+        return new Quadro(nx, ny, f.Largura, f.Altura, px, comTracos ? DesenharTracos(vista is Vista.Vorticidade or Vista.Pressao or Vista.Temperatura) : null, DesenharSolidos(), f.Tempo, ritmo, en, z, fx / q, fy / q,
+            _freq.Frequencia * _cena.Comprimento, [.. _rms], min, max, sonda, serie, Curva, Angulo, f.ComCalor ? f.Nusselt() : 1);
     }
 
     public void Dispose() => DesligarGpu();

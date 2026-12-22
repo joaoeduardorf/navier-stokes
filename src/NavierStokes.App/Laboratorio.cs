@@ -5,10 +5,10 @@ using NavierStokes.Core;
 
 namespace NavierStokes.App;
 
-public enum Vista { Corante, Rapidez, Vorticidade, Pressao, TermoTempo, TermoConveccao, TermoPressao, TermoViscoso }
+public enum Vista { Corante, Rapidez, Vorticidade, Pressao, TermoTempo, TermoConveccao, TermoPressao, TermoViscoso, TermoEmpuxo, Temperatura }
 
 /// <summary>Ponto dos gráficos. Registrado pela simulação, para não depender da taxa de quadros da tela.</summary>
-public readonly record struct Amostra(int Serie, int Qual, double Tempo, double Energia, double Enstrofia, double Arrasto, double Sustentacao, double Conveccao);
+public readonly record struct Amostra(int Serie, int Qual, double Tempo, double Energia, double Enstrofia, double Arrasto, double Sustentacao, double Conveccao, double Nusselt);
 
 /// <summary>Coeficientes médios da asa num ângulo. Curva é a mesma do quadro enquanto as condições não mudam.</summary>
 public readonly record struct PontoPolar(int Qual, int Curva, double Angulo, double Sustentacao, double Arrasto);
@@ -24,7 +24,7 @@ public sealed record Camada(int Largura, int Altura, int[] Pixels);
 public sealed record Quadro(
     int Nx, int Ny, double Largura, double Altura, int[] Pixels, Camada? Tracos, Camada? Solidos,
     double Tempo, double Ritmo, double Energia, double Enstrofia, double Arrasto, double Sustentacao, double? Frequencia,
-    double[] Termos, double Minimo, double Maximo, Sonda? Sonda, int Serie, int Curva, double Angulo);
+    double[] Termos, double Minimo, double Maximo, Sonda? Sonda, int Serie, int Curva, double Angulo, double Nusselt);
 
 /// <summary>
 /// Roda a simulação 2D, ou duas para comparar, numa thread própria. A interface manda comandos por uma fila e
@@ -246,7 +246,7 @@ public sealed class Laboratorio : IDisposable
                 for (int k = 0; k < quadros.Length; k++)
                 {
                     var q = quadros[k];
-                    Amostras.Enqueue(new(q.Serie, k, q.Tempo, q.Energia, q.Enstrofia, q.Arrasto, q.Sustentacao, q.Termos[1]));
+                    Amostras.Enqueue(new(q.Serie, k, q.Tempo, q.Energia, q.Enstrofia, q.Arrasto, q.Sustentacao, q.Termos[1], q.Nusselt));
                 }
             }
             if (avancado > 0) PublicarMedias();

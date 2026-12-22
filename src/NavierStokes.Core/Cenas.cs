@@ -2,7 +2,7 @@ namespace NavierStokes.Core;
 
 /// <summary>
 /// Um experimento 2D pronto: geometria, contornos, estado inicial e a definição do seu número de Reynolds.
-/// ReComparar é o Reynolds sugerido para a segunda simulação de uma comparação.
+/// Nas cenas térmicas, os campos Re guardam o número de Rayleigh. ReComparar é o valor sugerido para a segunda simulação de uma comparação.
 /// </summary>
 public sealed record Cena(
     string Nome, string OQueVer, string Experimente,
@@ -12,8 +12,17 @@ public sealed record Cena(
     /// <summary>A cena é uma asa cujo ângulo de ataque pode mudar durante a simulação.</summary>
     public bool ComAngulo { get; init; }
 
-    /// <summary>Velocidade de referência é 1 em todas as cenas, então ν = L / Re.</summary>
-    public double ViscosidadePara(double re) => Comprimento / re;
+    /// <summary>
+    /// O movimento vem do calor. No lugar do Reynolds, quem manda é o número de Rayleigh: empuxo contra viscosidade e difusão.
+    /// </summary>
+    public bool Termica { get; init; }
+    public string NomeControle => Termica ? "Rayleigh" : "Reynolds";
+    public string SiglaControle => Termica ? "Ra" : "Re";
+
+    private const double PrandtlAr = 0.71;
+
+    /// <summary>A velocidade de referência é 1 em todas as cenas, então ν = L / Re; nas térmicas, ν = √(Pr / Ra).</summary>
+    public double ViscosidadePara(double re) => Termica ? Math.Sqrt(PrandtlAr / re) : Comprimento / re;
 
     private static readonly (double, double, double) Petroleo = (0.05, 0.42, 0.55), Ambar = (0.96, 0.65, 0.14),
         Coral = (0.88, 0.30, 0.22), Areia = (0.93, 0.89, 0.78), Noite = (0.05, 0.09, 0.14);
@@ -140,6 +149,20 @@ public sealed record Cena(
                                       : Math.Pow(x - 0.4, 2) + Math.Pow(y - 0.42, 2) < 0.012 ? Coral : Noite);
                 return f;
             }),
+
+        new("Aquecido por baixo",
+            "Piso quente, teto frio. O fluido quente sobe, o frio desce e se formam células de convecção, como numa panela e na atmosfera.",
+            "Abaixo de Ra 1.708 o calor só se difunde e nada se move. Compare Ra 10.000, com rolos estáveis, com Ra 1.000.000.",
+            1e6, 1e4, 1e3, 1e7, 1, false,
+            ny =>
+            {
+                var f = new Fluido2D(ny * 3, ny, 1, Lateral.Periodica, false) { ComCalor = true, Prandtl = PrandtlAr };
+                // Ondulações de vários tamanhos, para o próprio fluido escolher quais crescem.
+                f.DefinirTemperatura((x, y) => 1 - y + Math.Sin(Math.PI * y) *
+                    Enumerable.Range(1, 6).Sum(m => 0.02 * Math.Cos(2 * Math.PI * m * x / 3 + 2.4 * m * m)));
+                PintarTudo(f, (_, y) => Faixas(y));
+                return f;
+            }) { Termica = true },
     ];
 }
 

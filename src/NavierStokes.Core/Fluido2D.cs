@@ -11,6 +11,9 @@ public enum Lateral { Parede, ParedeLisa, EntradaSaida, Periodica }
 ///
 /// Os sólidos são dados pela distância até a superfície, não por células cheias ou vazias. Nas células cortadas,
 /// a vazão usa a fração aberta de cada face e o atrito usa a distância real até a parede.
+///
+/// Com <see cref="ComCalor"/>, a temperatura vai de 1 no piso a 0 no teto e o fluido quente recebe empuxo (aproximação
+/// de Boussinesq). A velocidade de referência é a de queda livre, √(gβΔT·altura) = 1.
 /// </summary>
 public sealed class Fluido2D
 {
@@ -28,6 +31,10 @@ public sealed class Fluido2D
     /// <summary>Divergência residual aceita na projeção (unidade: 1/tempo).</summary>
     public double ToleranciaDivergencia = 2e-3;
     public bool ComConveccao = true, ComPressao = true, ComViscosidade = true;
+    /// <summary>Piso aquecido e teto frio. Sem isso, a temperatura não existe para o fluido.</summary>
+    public bool ComCalor;
+    /// <summary>Viscosidade dividida pela difusividade do calor; 0,71 é o ar.</summary>
+    public double Prandtl = 0.71;
     public Func<double, (double R, double G, double B)>? CorantePorAltura;
     /// <summary>Forma do perfil de entrada em função de y; multiplica VelocidadeEntrada. Sem ele, a entrada é uniforme.</summary>
     public Func<double, double>? PerfilEntrada;
@@ -35,6 +42,7 @@ public sealed class Fluido2D
     public double[] U, V;
     public readonly double[] Fx, Fy;
     public readonly double[][] Corante = new double[3][];
+    public double[] Temperatura;
     public readonly SolverPressao Solver;
     private bool _temForca;
 
@@ -60,7 +68,7 @@ public sealed class Fluido2D
         int n = S * (ny + 1 + 2 * G);
         U = new double[n]; V = new double[n]; Fx = new double[n]; Fy = new double[n];
         _u1 = new double[n]; _v1 = new double[n]; _du = new double[n]; _dv = new double[n];
-        _corTmp = new double[n];
+        _corTmp = new double[n]; Temperatura = new double[n];
         for (int c = 0; c < 3; c++) Corante[c] = new double[n];
         _dist = new double[(2 * nx + 1) * (2 * ny + 1)];
         Array.Fill(_dist, 1e3);
@@ -102,6 +110,7 @@ public sealed class Fluido2D
     public double Largura => Nx * H;
     public double Altura => Ny * H;
     private double Nu => ComViscosidade ? Viscosidade : 0;
+    internal double Difusividade => ComCalor ? Viscosidade / Prandtl : 0;
 
     // Faixas de faces que o esquema atualiza; as demais são ditadas pelo contorno.
     private int U0 => Lados == Lateral.Periodica ? 0 : 1;
@@ -268,6 +277,7 @@ public sealed class Fluido2D
                 bool era = _solido[k];
                 _solido[k] = _abU[k] + _abU[k + 1] + _abV[k] + _abV[k + S] == 0;
                 TemSolido |= _abU[k] < 1 || _abV[k] < 1;
+                if (era && !_solido[k]) Temperatura[k] = ComCalor ? TemperaturaParada((j + 0.5) * H) : 0;
                 if (era && !_solido[k] && CorantePorAltura is { } cor) // célula descoberta: recebe a cor da entrada
                     (Corante[0][k], Corante[1][k], Corante[2][k]) = cor((j + 0.5) * H);
             }
@@ -280,6 +290,7 @@ public sealed class Fluido2D
             }
         foreach (var c in Corante)
             for (int k = 0; k < c.Length; k++) if (_solido[k]) c[k] = 0;
+        for (int k = 0; k < Temperatura.Length; k++) if (_solido[k]) Temperatura[k] = 0;
 
         Solver.DefinirFaces(
             (i, j) => per || (i >= U0 && i <= U1) ? _abU[I(i, j)] : 0,
@@ -380,6 +391,14 @@ public sealed class Fluido2D
              + ((parede & 4) != 0 ? 0 : c[k + S] - m) + ((parede & 8) != 0 ? 0 : c[k - S] - m);
     }
 
+    /// <summary>
+    /// Empuxo na face horizontal k, na altura j·H. É medido em relação ao fluido parado, cuja temperatura cai em linha reta
+    /// do piso ao teto: essa parte só somaria uma pressão hidrostática, que esconderia a pressão do movimento.
+    /// </summary>
+    private double Empuxo(int k, int j) => ComCalor ? 0.5 * (Temperatura[k] + Temperatura[k - S]) - TemperaturaParada(j * H) : 0;
+
+    private double TemperaturaParada(double y) => 1 - y / Altura;
+
     private void Derivada(double[] u, double[] v)
     {
         double c = ComConveccao ? 1 : 0;
@@ -400,7 +419,7 @@ public sealed class Fluido2D
                     int k = I(i, j);
                     if (_abV[k] == 0) { _dv[k] = 0; continue; }
                     TermosV(u, v, k, out double a, out double d);
-                    _dv[k] = d - c * a + Fy[k];
+                    _dv[k] = d - c * a + Fy[k] + Empuxo(k, j);
                 }
             }
         });
@@ -421,7 +440,7 @@ public sealed class Fluido2D
                 }
             return (r, 0);
         }, Math.Max).Item1;
-        double dt = 1 / ((m + Math.Abs(VelocidadeTampa) + 1e-9) / (0.5 * H) + 4 * Nu / (0.9 * H * H));
+        double dt = 1 / ((m + Math.Abs(VelocidadeTampa) + 1e-9) / (0.5 * H) + 4 * Math.Max(Nu, Difusividade) / (0.9 * H * H));
         return Math.Min(dt, 0.02);
     }
 
@@ -446,6 +465,7 @@ public sealed class Fluido2D
 
         (U, _u1) = (_u1, U); (V, _v1) = (_v1, V);
         TransportarCorante(dt);
+        if (ComCalor) TransportarCalor(dt);
         if (_temForca) { Array.Clear(Fx); Array.Clear(Fy); _temForca = false; }
         Tempo += dt; UltimoDt = dt; VersaoEstado++;
     }
@@ -543,23 +563,71 @@ public sealed class Fluido2D
                 int b = I(i, 0), t = I(i, Ny);
                 c[b - S] = c[b - 2 * S] = c[b]; c[t] = c[t + S] = c[t - S];
             }
-            Paralelo.Linhas(Ny, Nx * 8, (j0, j1) =>
-            {
-                for (int j = j0; j < j1; j++)
-                    for (int i = 0; i < Nx; i++)
-                    {
-                        int k = I(i, j);
-                        if (_solido[k]) { n[k] = 0; continue; }
-                        double ao = _abU[k], ae = _abU[k + 1], asul = _abV[k], an = _abV[k + S];
-                        double uo = ao * U[k], ue = ae * U[k + 1], vs = asul * V[k], vn = an * V[k + S];
-                        double vol = Math.Max(Math.Max(ao, ae), Math.Max(asul, an));
-                        double fluxo = ue * Face(ue, c[k - 1], c[k], c[k + 1], c[k + 2]) - uo * Face(uo, c[k - 2], c[k - 1], c[k], c[k + 1])
-                                     + vn * Face(vn, c[k - S], c[k], c[k + S], c[k + 2 * S]) - vs * Face(vs, c[k - 2 * S], c[k - S], c[k], c[k + S]);
-                        n[k] = Math.Clamp(c[k] - a / vol * (fluxo - c[k] * (ue - uo + vn - vs)), 0, 1);
-                    }
-            });
+            Transportar(c, n, a, 0);
             (Corante[canal], _corTmp) = (n, c);
         }
+    }
+
+    /// <summary>Um passo de transporte e difusão de c para n. As células fantasmas de c já devem estar preenchidas.</summary>
+    /// <param name="a">dt/H.</param>
+    /// <param name="dif">Difusividade dividida por H.</param>
+    private void Transportar(double[] c, double[] n, double a, double dif) => Paralelo.Linhas(Ny, Nx * 8, (j0, j1) =>
+    {
+        for (int j = j0; j < j1; j++)
+            for (int i = 0; i < Nx; i++)
+            {
+                int k = I(i, j);
+                if (_solido[k]) { n[k] = 0; continue; }
+                double ao = _abU[k], ae = _abU[k + 1], asul = _abV[k], an = _abV[k + S];
+                double uo = ao * U[k], ue = ae * U[k + 1], vs = asul * V[k], vn = an * V[k + S];
+                double vol = Math.Max(Math.Max(ao, ae), Math.Max(asul, an)), m = c[k];
+                double fluxo = ue * Face(ue, c[k - 1], m, c[k + 1], c[k + 2]) - uo * Face(uo, c[k - 2], c[k - 1], m, c[k + 1])
+                             + vn * Face(vn, c[k - S], m, c[k + S], c[k + 2 * S]) - vs * Face(vs, c[k - 2 * S], c[k - S], m, c[k + S]);
+                double calor = dif == 0 ? 0 : dif * (ae * (c[k + 1] - m) + ao * (c[k - 1] - m) + an * (c[k + S] - m) + asul * (c[k - S] - m));
+                n[k] = Math.Clamp(m - a / vol * (fluxo - m * (ue - uo + vn - vs) - calor), 0, 1);
+            }
+    });
+
+    /// <summary>Piso a 1, teto a 0; paredes laterais e obstáculos não deixam o calor passar.</summary>
+    private void TransportarCalor(double dt)
+    {
+        double[] c = Temperatura;
+        for (int j = 0; j < Ny; j++)
+        {
+            int e = I(0, j), d = I(Nx, j);
+            if (Lados == Lateral.Periodica) { c[e - 1] = c[d - 1]; c[e - 2] = c[d - 2]; c[d] = c[e]; c[d + 1] = c[e + 1]; }
+            else { c[e - 1] = c[e - 2] = c[e]; c[d] = c[d + 1] = c[d - 1]; }
+        }
+        for (int i = 0; i < Nx; i++)
+        {
+            int b = I(i, 0), t = I(i, Ny);
+            c[b - S] = 2 - c[b]; c[b - 2 * S] = 2 - c[b + S]; c[t] = -c[t - S]; c[t + S] = -c[t - 2 * S];
+        }
+        Transportar(c, _corTmp, dt / H, Difusividade / H);
+        (Temperatura, _corTmp) = (_corTmp, c);
+    }
+
+    public void DefinirTemperatura(Func<double, double, double> t)
+    {
+        for (int j = 0; j < Ny; j++)
+            for (int i = 0; i < Nx; i++)
+            {
+                int k = I(i, j);
+                Temperatura[k] = _solido[k] ? 0 : Math.Clamp(t((i + 0.5) * H, (j + 0.5) * H), 0, 1);
+            }
+        VersaoEstado++;
+    }
+
+    /// <summary>Número de Nusselt: calor que atravessa o fluido, dividido pelo que passaria se ele ficasse parado. Média do piso e do teto.</summary>
+    public double Nusselt()
+    {
+        double s = 0;
+        for (int i = 0; i < Nx; i++)
+        {
+            int b = I(i, 0), t = I(i, Ny);
+            s += _abV[b] * (1 - Temperatura[b]) + _abV[t] * Temperatura[t - S];
+        }
+        return s / Nx * Ny; // (ΔT na meia célula)/(H/2), média das duas placas, sobre ΔT/altura
     }
 
     // ───────────────────────── Interação ─────────────────────────
@@ -667,14 +735,14 @@ public sealed class Fluido2D
 
     /// <summary>
     /// Módulo de cada termo da equação no centro das células:
-    /// [0] ∂u/∂t, [1] (u·∇)u, [2] ∇p, [3] ν∇²u. Termos desligados valem zero.
+    /// [0] ∂u/∂t, [1] (u·∇)u, [2] ∇p, [3] ν∇²u, [4] empuxo. Termos desligados valem zero.
     /// </summary>
     public void CalcularTermos(double[][] saida)
     {
         double c = ComConveccao ? 1 : 0;
         Paralelo.Linhas(Ny, Nx * 40, (j0, j1) =>
         {
-            Span<double> x = stackalloc double[4], y = stackalloc double[4];
+            Span<double> x = stackalloc double[5], y = stackalloc double[5];
             for (int j = j0; j < j1; j++)
                 for (int i = 0; i < Nx; i++)
                 {
@@ -685,7 +753,7 @@ public sealed class Fluido2D
                         FaceU(i, j, c, x); FaceU(i + 1, j, c, x);
                         FaceV(i, j, c, y); FaceV(i, j + 1, c, y);
                     }
-                    for (int t = 0; t < 4; t++) saida[t][k] = 0.5 * Math.Sqrt(x[t] * x[t] + y[t] * y[t]);
+                    for (int t = 0; t < 5; t++) saida[t][k] = 0.5 * Math.Sqrt(x[t] * x[t] + y[t] * y[t]);
                 }
         });
     }
@@ -710,7 +778,8 @@ public sealed class Fluido2D
         d -= Nu / (H * H) * _atritoV[k] * V[k];
         int q = Solver.Indice(i, j);
         double g = ComPressao ? (Solver.P[q] - Solver.P[q - Solver.Passo]) / H : 0;
-        s[0] += d - c * a - g; s[1] += c * a; s[2] += g; s[3] += d;
+        double f = Empuxo(k, j);
+        s[0] += d - c * a - g + f; s[1] += c * a; s[2] += g; s[3] += d; s[4] += f;
     }
 
     /// <summary>

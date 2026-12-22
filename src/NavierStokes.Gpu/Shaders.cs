@@ -21,11 +21,11 @@ internal static class Esquema
         return c + 0.5f * Hlsl.Min(2 * r, Hlsl.Min((1 + 2 * r) / 3, 2)) * b;
     }
 
-    public static float3 Face3(float vel, float3 mm, float3 m, float3 p, float3 pp) =>
-        vel >= 0 ? Montante3(mm, m, p) : Montante3(pp, p, m);
+    public static float4 Face4(float vel, float4 mm, float4 m, float4 p, float4 pp) =>
+        vel >= 0 ? Montante4(mm, m, p) : Montante4(pp, p, m);
 
-    private static float3 Montante3(float3 uu, float3 c, float3 d) =>
-        new(Montante(uu.X, c.X, d.X), Montante(uu.Y, c.Y, d.Y), Montante(uu.Z, c.Z, d.Z));
+    private static float4 Montante4(float4 uu, float4 c, float4 d) =>
+        new(Montante(uu.X, c.X, d.X), Montante(uu.Y, c.Y, d.Y), Montante(uu.Z, c.Z, d.Z), Montante(uu.W, c.W, d.W));
 }
 
 /// <summary>Contornos laterais. lados: 0 parede, 1 parede lisa, 2 entrada/saída, 3 periódica.</summary>
@@ -79,8 +79,8 @@ internal readonly partial struct ContornoPisoTeto(
 internal readonly partial struct Estagio(
     ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadWriteBuffer<float> uIni, ReadWriteBuffer<float> vIni,
     ReadWriteBuffer<float> uDest, ReadWriteBuffer<float> vDest, ReadWriteBuffer<float> p, ReadOnlyBuffer<float> fx, ReadOnlyBuffer<float> fy,
-    ReadOnlyBuffer<float4> geoU, ReadOnlyBuffer<float4> geoV,
-    int nx, int ny, int s, int u0, int u1, int periodico, float h, float nu, float conv, float pressao, float dt, float w) : IComputeShader
+    ReadWriteBuffer<float4> cor, ReadOnlyBuffer<float4> geoU, ReadOnlyBuffer<float4> geoV,
+    int nx, int ny, int s, int u0, int u1, int periodico, float h, float nu, float conv, float pressao, int calor, float dt, float w) : IComputeShader
 {
     private static float Vizinhos(float m, float l, float o, float n, float b, int parede) =>
         ((parede & 1) != 0 ? 0 : l - m) + ((parede & 2) != 0 ? 0 : o - m) + ((parede & 4) != 0 ? 0 : n - m) + ((parede & 8) != 0 ? 0 : b - m);
@@ -125,7 +125,9 @@ internal readonly partial struct Estagio(
                + ue * Esquema.Face(ue, v[k - 1], v[k], v[k + 1], v[k + 2]) - uo * Esquema.Face(uo, v[k - 2], v[k - 1], v[k], v[k + 1])
                - v[k] * (ue - uo + vn - vs)) / (h * vol);
             d = nu / (h * h) * Vizinhos(v[k], v[k + 1], v[k - 1], v[k + s], v[k - s], (int)geoV[k].Z);
-            vDest[k] = Combinar(vIni[k], v[k] + dt * (d - conv * a + fy[k]), geoV[k].Y, p[q] - p[q - nx - 2]);
+            // Empuxo relativo ao fluido parado (ver Fluido2D.Empuxo).
+            float f = fy[k] + (calor != 0 ? 0.5f * (cor[j * nx + i].W + cor[(j - 1) * nx + i].W) - (1 - (float)j / ny) : 0);
+            vDest[k] = Combinar(vIni[k], v[k] + dt * (d - conv * a + f), geoV[k].Y, p[q] - p[q - nx - 2]);
         }
         else vDest[k] = v[k];
     }
@@ -225,20 +227,27 @@ internal readonly partial struct Corrigir(
     }
 }
 
-/// <summary>Transporte do corante (3 canais). Sem células fantasmas: os índices são dobrados ou grampeados nas bordas.</summary>
+/// <summary>
+/// Transporte do corante (XYZ) e da temperatura (W), que também se difunde e tem valor fixo no piso (quente) e no teto (0).
+/// Sem células fantasmas: os índices são dobrados ou grampeados nas bordas.
+/// </summary>
 [ThreadGroupSize(DefaultThreadGroupSizes.XY)]
 [GeneratedComputeShaderDescriptor]
 internal readonly partial struct Transportar(
     ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadWriteBuffer<float4> c, ReadWriteBuffer<float4> destino,
-    ReadOnlyBuffer<float4> entrada, ReadOnlyBuffer<float4> geoU, ReadOnlyBuffer<float4> geoV, int nx, int ny, int s, int lados, float a) : IComputeShader
+    ReadOnlyBuffer<float4> entrada, ReadOnlyBuffer<float4> geoU, ReadOnlyBuffer<float4> geoV, int nx, int ny, int s, int lados, float a, float quente, float dif) : IComputeShader
 {
-    private float3 Cor(int i, int j)
+    private float4 Cor(int i, int j)
     {
-        j = Hlsl.Clamp(j, 0, ny - 1);
+        int jj = Hlsl.Clamp(j, 0, ny - 1);
         if (lados == 3) i = (i + nx) % nx;
-        else if (lados == 2 && i < 0) return entrada[j].XYZ;
+        else if (lados == 2 && i < 0) return new float4(entrada[jj].XYZ, 0);
         else i = Hlsl.Clamp(i, 0, nx - 1);
-        return c[j * nx + i].XYZ;
+        float4 r = c[jj * nx + i];
+        // Fora do domínio, a temperatura é espelhada em torno do valor da placa.
+        if (j < 0) r.W = 2 * quente - c[(-1 - j) * nx + i].W;
+        else if (j >= ny) r.W = -c[(2 * ny - 1 - j) * nx + i].W;
+        return r;
     }
 
     public void Execute()
@@ -250,17 +259,17 @@ internal readonly partial struct Transportar(
         if (vol > 0)
         {
             float uo = ao * u[k], ue = al * u[k + 1], vs = asul * v[k], vn = an * v[k + s];
-            float3 m = Cor(i, j), o1 = Cor(i - 1, j), l1 = Cor(i + 1, j), b1 = Cor(i, j - 1), t1 = Cor(i, j + 1);
-            float3 fluxo = ue * Esquema.Face3(ue, o1, m, l1, Cor(i + 2, j)) - uo * Esquema.Face3(uo, Cor(i - 2, j), o1, m, l1)
-                         + vn * Esquema.Face3(vn, b1, m, t1, Cor(i, j + 2)) - vs * Esquema.Face3(vs, Cor(i, j - 2), b1, m, t1);
-            float3 r = m - a / vol * (fluxo - m * (ue - uo + vn - vs));
-            saida = new float4(Hlsl.Clamp(r, 0f, 1f), 0);
+            float4 m = Cor(i, j), o1 = Cor(i - 1, j), l1 = Cor(i + 1, j), b1 = Cor(i, j - 1), t1 = Cor(i, j + 1);
+            float4 fluxo = ue * Esquema.Face4(ue, o1, m, l1, Cor(i + 2, j)) - uo * Esquema.Face4(uo, Cor(i - 2, j), o1, m, l1)
+                         + vn * Esquema.Face4(vn, b1, m, t1, Cor(i, j + 2)) - vs * Esquema.Face4(vs, Cor(i, j - 2), b1, m, t1);
+            fluxo.W -= dif * (al * (l1.W - m.W) + ao * (o1.W - m.W) + an * (t1.W - m.W) + asul * (b1.W - m.W));
+            saida = Hlsl.Clamp(m - a / vol * (fluxo - m * (ue - uo + vn - vs)), 0f, 1f);
         }
         destino[j * nx + i] = saida;
     }
 }
 
-/// <summary>Junta velocidade, pressão e corante num buffer só: cada leitura da GPU tem um custo fixo alto.</summary>
+/// <summary>Junta velocidade, pressão, corante e temperatura num buffer só: cada leitura da GPU tem um custo fixo alto.</summary>
 [ThreadGroupSize(DefaultThreadGroupSizes.X)]
 [GeneratedComputeShaderDescriptor]
 internal readonly partial struct Empacotar(
@@ -274,8 +283,8 @@ internal readonly partial struct Empacotar(
         if (k < nP) saida[2 * n + k] = p[k];
         if (k < nCor)
         {
-            int o = 2 * n + nP + 3 * k;
-            saida[o] = c[k].X; saida[o + 1] = c[k].Y; saida[o + 2] = c[k].Z;
+            int o = 2 * n + nP + 4 * k;
+            saida[o] = c[k].X; saida[o + 1] = c[k].Y; saida[o + 2] = c[k].Z; saida[o + 3] = c[k].W;
         }
     }
 }
