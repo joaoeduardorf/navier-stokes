@@ -17,7 +17,7 @@ public sealed record Camada(int Largura, int Altura, int[] Pixels);
 
 /// <summary>Retrato imutável de um instante, pronto para a tela.</summary>
 public sealed record Quadro(
-    int Nx, int Ny, double Largura, double Altura, int[] Pixels, Camada? Tracos,
+    int Nx, int Ny, double Largura, double Altura, int[] Pixels, Camada? Tracos, Camada? Solidos,
     double Tempo, double Ritmo, double Energia, double Enstrofia, double Arrasto, double Sustentacao, double? Frequencia,
     double[] Termos, double Minimo, double Maximo, Sonda? Sonda, int Serie);
 
@@ -204,7 +204,7 @@ public sealed class Laboratorio : IDisposable
         for (int t = 0; t < 10; t++)
         {
             x = _rnd.NextDouble() * _f.Largura; y = _rnd.NextDouble() * _f.Altura;
-            if (!_f.Solido((int)(x / _f.H), (int)(y / _f.H))) break;
+            if (_f.DistanciaAoSolido(x, y) > 0) break;
         }
         for (int c = 0; c < Cauda; c++) { _tx[n, c] = x; _ty[n, c] = y; }
         _vida[n] = 0.5 + 2.5 * _rnd.NextDouble();
@@ -220,7 +220,7 @@ public sealed class Laboratorio : IDisposable
             (u, v) = _f.VelocidadeEm(x + 0.5 * dt * u, y + 0.5 * dt * v);
             x += dt * u; y += dt * v;
             _vida[n] -= dt;
-            if (_vida[n] < 0 || !(x > 0 && x < _f.Largura && y > 0 && y < _f.Altura) || _f.Solido((int)(x / _f.H), (int)(y / _f.H))) { Renascer(n); continue; }
+            if (_vida[n] < 0 || !(x > 0 && x < _f.Largura && y > 0 && y < _f.Altura) || _f.DistanciaAoSolido(x, y) < 0) { Renascer(n); continue; }
             for (int c = Cauda - 1; c > 0; c--) { _tx[n, c] = _tx[n, c - 1]; _ty[n, c] = _ty[n, c - 1]; }
             _tx[n, 0] = x; _ty[n, 0] = y;
         }
@@ -269,6 +269,56 @@ public sealed class Laboratorio : IDisposable
         return new Camada(w, h, px);
     }
 
+    private Camada? _solidos;
+    private (Fluido2D?, int) _solidosDe;
+
+    /// <summary>Obstáculos com contorno liso, na resolução da tela. Só é refeito quando a geometria muda.</summary>
+    private Camada? DesenharSolidos()
+    {
+        if (_solidosDe == (_f, _f.VersaoGeometria)) return _solidos;
+        _solidosDe = (_f, _f.VersaoGeometria);
+        if (!_f.TemSolido) return _solidos = null;
+        double esc = Math.Min(1280 / _f.Largura, 720 / _f.Altura);
+        int w = (int)(_f.Largura * esc), h = (int)(_f.Altura * esc);
+        var px = new int[w * h];
+        var f = _f;
+        Parallel.For(0, h, j =>
+        {
+            for (int i = 0; i < w; i++)
+            {
+                // A distância, medida em pixels, dá a cobertura do pixel de borda.
+                double d = f.DistanciaAoSolido((i + 0.5) / esc, f.Altura - (j + 0.5) / esc) * esc;
+                int a = (int)(255 * Math.Clamp(0.5 - d, 0, 1));
+                px[j * w + i] = a << 24 | (0x4A * a / 255) << 16 | (0x55 * a / 255) << 8 | 0x60 * a / 255;
+            }
+        });
+        return _solidos = new Camada(w, h, px);
+    }
+
+    /// <summary>
+    /// Leva a cor do fluido para a primeira camada de células sólidas, que a camada dos obstáculos cobre.
+    /// Sem isso, a ampliação da imagem misturaria preto na borda.
+    /// </summary>
+    private void EstenderSobSolidos(int[] px)
+    {
+        int nx = _f.Nx, ny = _f.Ny;
+        for (int j = 0; j < ny; j++)
+            for (int i = 0; i < nx; i++)
+            {
+                if (!_f.Solido(i, j)) continue;
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int dj = -1; dj <= 1; dj++)
+                    for (int di = -1; di <= 1; di++)
+                    {
+                        int a = i + di, c = j + dj;
+                        if (a < 0 || a >= nx || c < 0 || c >= ny || _f.Solido(a, c)) continue;
+                        int cor = px[(ny - 1 - c) * nx + a];
+                        r += cor >> 16 & 255; g += cor >> 8 & 255; b += cor & 255; n++;
+                    }
+                if (n > 0) px[(ny - 1 - j) * nx + i] = Paleta.Empacotar(r / n, g / n, b / n);
+            }
+    }
+
     // ───────────── Imagem ─────────────
 
     private Quadro Fotografar(double ritmo)
@@ -286,7 +336,6 @@ public sealed class Laboratorio : IDisposable
             rms[t] = Math.Sqrt(s / (nx * ny));
         }
         double min = 0, max = 0;
-        int cinza = Paleta.Empacotar(0x4A, 0x55, 0x60);
 
         if (vista == Vista.Corante)
         {
@@ -296,7 +345,7 @@ public sealed class Laboratorio : IDisposable
                 for (int i = 0; i < nx; i++)
                 {
                     int k = f.I(i, j);
-                    px[(ny - 1 - j) * nx + i] = f.Solido(i, j) ? cinza : Paleta.Empacotar((int)(r[k] * 255), (int)(g[k] * 255), (int)(b[k] * 255));
+                    px[(ny - 1 - j) * nx + i] = f.Solido(i, j) ? 0 : Paleta.Empacotar((int)(r[k] * 255), (int)(g[k] * 255), (int)(b[k] * 255));
                 }
             });
         }
@@ -332,9 +381,10 @@ public sealed class Laboratorio : IDisposable
             Parallel.For(0, ny, j =>
             {
                 for (int i = 0; i < nx; i++)
-                    px[(ny - 1 - j) * nx + i] = f.Solido(i, j) ? cinza : pal.Cor((_campo[j * nx + i] - piso) / faixa);
+                    px[(ny - 1 - j) * nx + i] = f.Solido(i, j) ? 0 : pal.Cor((_campo[j * nx + i] - piso) / faixa);
             });
         }
+        if (f.TemSolido) EstenderSobSolidos(px);
         _vistaAnterior = vista;
 
         Sonda? sonda = null;
@@ -342,12 +392,12 @@ public sealed class Laboratorio : IDisposable
         {
             int i = (int)(m.X / f.H), j = (int)(m.Y / f.H);
             if (i >= 0 && i < nx && j >= 0 && j < ny)
-                sonda = new(m.X, m.Y, f.Rapidez(i, j), f.Vorticidade(i, j), f.Pressao(i, j), f.Solido(i, j));
+                sonda = new(m.X, m.Y, f.Rapidez(i, j), f.Vorticidade(i, j), f.Pressao(i, j), f.DistanciaAoSolido(m.X, m.Y) < 0);
         }
         var (en, z) = f.Integrais();
         var (fx, fy) = f.ForcaNosSolidos();
         double q = 0.5 * _cena.Comprimento;
-        return new Quadro(nx, ny, f.Largura, f.Altura, px, DesenharTracos(min < 0), f.Tempo, ritmo, en, z, fx / q, fy / q,
+        return new Quadro(nx, ny, f.Largura, f.Altura, px, DesenharTracos(min < 0), DesenharSolidos(), f.Tempo, ritmo, en, z, fx / q, fy / q,
             _freq.Frequencia * _cena.Comprimento, rms, min, max, sonda, _serie);
     }
     private Vista _vistaAnterior;

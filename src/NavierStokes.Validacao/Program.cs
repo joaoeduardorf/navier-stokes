@@ -12,6 +12,9 @@ var testes = new List<(string Titulo, Action<Relatorio> Teste)>
     ("Cavidade com tampa, Re 1000: Ghia, Ghia e Shin (1982)", r => Cavidade(r, 1000, 45, -0.38289, -0.51550, 0.37095)),
     ("Cilindro, Re 30: esteira estável", r => Cilindro(r, 30)),
     ("Cilindro, Re 150: rua de von Kármán", r => Cilindro(r, 150)),
+    ("Bordas: vórtice num cilindro, solução exata", VorticeNoCilindro),
+    ("Bordas: cilindro num canal, Schäfer e Turek (1996), Re 20", r => SchaferTurek(r, 64, false)),
+    ("GPU: cilindro num canal, Schäfer e Turek (1996), Re 20", r => SchaferTurek(r, 128, true)),
     ("GPU: mesma solução que a CPU nas seis cenas", CompararGpu),
     ("GPU: cavidade com tampa, Re 1000", r => Cavidade(r, 1000, 45, -0.38289, -0.51550, 0.37095, true)),
     ("GPU: cilindro, Re 150", r => Cilindro(r, 150, true)),
@@ -107,6 +110,59 @@ static void Cilindro(Relatorio r, double re, bool gpu = false)
     r.Conferir("amplitude da sustentação", amp, 0.65, 0.35);
     // Sem confinamento, St ≈ 0,18; as paredes (15% de bloqueio) aceleram o fluxo e aumentam o valor.
     r.Conferir("número de Strouhal", (freq.Frequencia ?? 0) * Cena.DiametroCilindro, 0.20, 0.03);
+}
+
+/// Fluido girando dentro de um cilindro parado: u = J1(λr/R), λ = primeiro zero de J1, decai com exp(−νλ²t/R²).
+/// O centro fica fora dos nós para que a parede corte as células em todas as posições possíveis.
+static void VorticeNoCilindro(Relatorio r)
+{
+    const double lambda = 3.8317059702, raio = 0.4, nu = 0.002, cx = 0.503, cy = 0.507;
+    static double J1(double x)
+    {
+        double s = 0;
+        for (int k = 0; k < 200; k++) { double t = Math.PI * (k + 0.5) / 200; s += Math.Cos(t - x * Math.Sin(t)); }
+        return s / 200;
+    }
+    static double Dist(double x, double y) => Math.Sqrt(Math.Pow(x - cx, 2) + Math.Pow(y - cy, 2));
+    static double Giro(double x, double y) { double d = Dist(x, y); return d < raio && d > 1e-9 ? J1(lambda * d / raio) / d : 0; }
+    double anterior = 0, ordem = 0;
+    foreach (int n in new[] { 32, 64, 128 })
+    {
+        var f = new Fluido2D(n, n, 1, Lateral.Parede, false) { Viscosidade = nu, ToleranciaDivergencia = 1e-5 };
+        f.DefinirSolidos((x, y) => raio - Dist(x, y));
+        f.DefinirVelocidade((x, y) => -(y - cy) * Giro(x, y), (x, y) => (x - cx) * Giro(x, y));
+        while (f.Tempo < 2 - 1e-9) f.Passo(2 - f.Tempo);
+        double q = Math.Exp(-nu * lambda * lambda / (raio * raio) * 2), soma = 0;
+        for (int j = 0; j < n; j++)
+            for (int i = 1; i < n; i++)
+            {
+                double x = i * f.H, y = (j + 0.5) * f.H;
+                soma += Math.Pow(f.U[f.I(i, j)] + q * (y - cy) * Giro(x, y), 2);
+            }
+        double erro = Math.Sqrt(soma) / n;
+        if (anterior > 0) ordem = Math.Log2(anterior / erro);
+        r.Nota($"malha {n,3}: erro {erro:0.00e+0}, ordem {ordem:0.00}");
+        anterior = erro;
+    }
+    r.Conferir("erro na malha 128", anterior, 0, 2e-4);
+    r.Conferir("ordem de convergência ~ 2", Math.Min(ordem, 2), 2, 0.4);
+}
+
+static void SchaferTurek(Relatorio r, int ny, bool gpu)
+{
+    if (gpu && SemGpu(r)) return;
+    const double alt = 0.41, uMax = 0.3, d = 0.1;
+    static double Perfil(double y) => 4 * uMax * y * (alt - y) / (alt * alt);
+    var f = new Fluido2D(ny * 11 / 2, ny, alt, Lateral.EntradaSaida, false) { Viscosidade = 1e-3, PerfilEntrada = Perfil };
+    f.DefinirSolidos((x, y) => Math.Sqrt(Math.Pow(x - 0.2, 2) + Math.Pow(y - 0.2, 2)) - d / 2);
+    f.DefinirVelocidade((_, y) => Perfil(y), (_, _) => 0);
+    using var placa = gpu ? new AceleradorGpu(f) : null;
+    while (f.Tempo < 12) if (placa is null) f.Passo(); else placa.Avancar(40);
+    var (fx, fy) = f.ForcaNosSolidos();
+    double escala = 2 / (0.2 * 0.2 * d); // velocidade média 0,2
+    r.Nota($"{d / f.H:0} células no diâmetro");
+    r.Conferir("coeficiente de arrasto", fx * escala, 5.5795, 0.03);
+    r.Conferir("coeficiente de sustentação", fy * escala, 0.0106, gpu ? 0.005 : 0.03);
 }
 
 static bool SemGpu(Relatorio r)

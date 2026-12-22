@@ -5,7 +5,7 @@ namespace NavierStokes.Core;
 /// <summary>
 /// Resolve a equação de Poisson da pressão: soma_faces c·(p − p_vizinho) = b.
 /// Gradiente conjugado pré-condicionado por um ciclo V de multigrid.
-/// Cada face tem coeficiente 1 (aberta) ou 0 (parede); a saída do túnel usa p = 0 na célula fantasma.
+/// O coeficiente de cada face é a fração dela aberta ao fluido (0 = parede); a saída do túnel usa p = 0 na célula fantasma.
 /// </summary>
 public sealed class SolverPressao
 {
@@ -75,15 +75,15 @@ public sealed class SolverPressao
     public int Indice(int i, int j) => _niveis[0].I(i, j);
     public int Passo => _niveis[0].S;
 
-    /// <param name="faceX">Face entre as células (i−1, j) e (i, j) está aberta? i de 0 a nx.</param>
-    /// <param name="faceY">Face entre as células (i, j−1) e (i, j) está aberta? j de 0 a ny.</param>
-    public void DefinirFaces(Func<int, int, bool> faceX, Func<int, int, bool> faceY)
+    /// <param name="faceX">Fração aberta da face entre as células (i−1, j) e (i, j); i de 0 a nx.</param>
+    /// <param name="faceY">Fração aberta da face entre as células (i, j−1) e (i, j); j de 0 a ny.</param>
+    public void DefinirFaces(Func<int, int, double> faceX, Func<int, int, double> faceY)
     {
         var f = _niveis[0];
         for (int j = 0; j < f.Ny; j++)
-            for (int i = 0; i <= f.Nx; i++) f.Leste[f.I(i - 1, j)] = faceX(i, j) ? 1 : 0;
+            for (int i = 0; i <= f.Nx; i++) f.Leste[f.I(i - 1, j)] = faceX(i, j);
         for (int j = 0; j <= f.Ny; j++)
-            for (int i = 0; i < f.Nx; i++) f.Norte[f.I(i, j - 1)] = faceY(i, j) ? 1 : 0;
+            for (int i = 0; i < f.Nx; i++) f.Norte[f.I(i, j - 1)] = faceY(i, j);
         Diagonal(f);
 
         // Malhas grossas: agregação 2×2 (PᵀAP) com fator 1/2, que corrige a rigidez excessiva da injeção constante.

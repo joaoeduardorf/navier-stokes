@@ -19,13 +19,12 @@ public sealed class AceleradorGpu : IDisposable
     private ReadWriteBuffer<float4> _cor, _corTmp;
     private readonly ReadWriteBuffer<float> _x, _b;
     private readonly ReadOnlyBuffer<float> _leste, _norte, _inv, _fx, _fy;
-    private readonly ReadOnlyBuffer<int> _tipoU, _tipoV, _solido;
+    private readonly ReadOnlyBuffer<float4> _geoU, _geoV;
     private readonly ReadOnlyBuffer<float4> _entrada;
     private readonly ReadWriteBuffer<float> _pacote;
     private readonly ReadBackBuffer<float> _leitura;
     private readonly float[] _tmp, _tmpP, _tmpPacote;
-    private readonly int[] _tmpI;
-    private readonly float4[] _tmpCor;
+    private readonly float4[] _tmpCor, _tmpGeo;
     private int _versaoEstado = -1, _versaoGeometria = -1;
     private bool _forcaNaGpu;
     /// <summary>O ComputeSharp falha se duas threads preparam o mesmo shader pela primeira vez ao mesmo tempo.</summary>
@@ -59,12 +58,12 @@ public sealed class AceleradorGpu : IDisposable
         (_x, _b) = (RW(total), RW(total));
         (_leste, _norte, _inv) = (RO<float>(total), RO<float>(total), RO<float>(total));
         (_fx, _fy) = (RO<float>(_n), RO<float>(_n));
-        (_tipoU, _tipoV, _solido) = (RO<int>(_n), RO<int>(_n), RO<int>(_n));
+        (_geoU, _geoV) = (RO<float4>(_n), RO<float4>(_n));
         _cor = Guardar(_gpu.AllocateReadWriteBuffer<float4>(_nx * _ny)); _corTmp = Guardar(_gpu.AllocateReadWriteBuffer<float4>(_nx * _ny));
         _entrada = RO<float4>(_ny);
         int pacote = 2 * _n + f.Solver.P.Length + 3 * _nx * _ny;
         _pacote = RW(pacote); _leitura = Guardar(_gpu.AllocateReadBackBuffer<float>(pacote)); _tmpPacote = new float[pacote];
-        _tmp = new float[_n]; _tmpP = new float[total]; _tmpI = new int[_n]; _tmpCor = new float4[_nx * _ny];
+        _tmp = new float[_n]; _tmpP = new float[total]; _tmpGeo = new float4[_n]; _tmpCor = new float4[_nx * _ny];
     }
 
     private T Guardar<T>(T r) where T : IDisposable { _recursos.Add(r); return r; }
@@ -78,9 +77,12 @@ public sealed class AceleradorGpu : IDisposable
         if (_versaoGeometria != _f.VersaoGeometria)
         {
             _versaoGeometria = _f.VersaoGeometria;
-            var (tu, tv, so) = _f.Mascaras;
-            void Mascara(Func<int, int> valor, ReadOnlyBuffer<int> b) { for (int k = 0; k < _n; k++) _tmpI[k] = valor(k); b.CopyFrom(_tmpI); }
-            Mascara(k => tu[k], _tipoU); Mascara(k => tv[k], _tipoV); Mascara(k => so[k] ? 1 : 0, _solido);
+            void Geometria((double[] Abertura, double[] Atrito, byte[] Parede) g, ReadOnlyBuffer<float4> b)
+            {
+                for (int k = 0; k < _n; k++) _tmpGeo[k] = new((float)g.Abertura[k], (float)g.Atrito[k], g.Parede[k], 0);
+                b.CopyFrom(_tmpGeo);
+            }
+            Geometria(_f.GeometriaU, _geoU); Geometria(_f.GeometriaV, _geoV);
             for (int campo = 0; campo < 3; campo++)
             {
                 for (int l = 0; l < _niveis.Length; l++)
@@ -91,8 +93,11 @@ public sealed class AceleradorGpu : IDisposable
                 (campo == 0 ? _leste : campo == 1 ? _norte : _inv).CopyFrom(_tmpP);
             }
             var entrada = new float4[_ny];
-            if (_f.CorantePorAltura is { } cor)
-                for (int j = 0; j < _ny; j++) { var (r, g, b) = cor((j + 0.5) * _f.H); entrada[j] = new((float)r, (float)g, (float)b, 0); }
+            for (int j = 0; j < _ny; j++) // cor em XYZ, velocidade em W
+            {
+                var (r, g, b) = _f.CorantePorAltura?.Invoke((j + 0.5) * _f.H) ?? default;
+                entrada[j] = new((float)r, (float)g, (float)b, (float)_f.Entrada(j));
+            }
             _entrada.CopyFrom(entrada);
         }
         if (_versaoEstado != _f.VersaoEstado)
@@ -156,14 +161,14 @@ public sealed class AceleradorGpu : IDisposable
         Contorno(in ctx, _u2b, _v2b);
         ((_u, _v), (_u2b, _v2b)) = ((_u2b, _v2b), (_u, _v));
 
-        ctx.For(_nx, _ny, new Transportar(_u, _v, _cor, _corTmp, _entrada, _solido, _nx, _ny, _s, _lados, dt / (float)_f.H));
+        ctx.For(_nx, _ny, new Transportar(_u, _v, _cor, _corTmp, _entrada, _geoU, _geoV, _nx, _ny, _s, _lados, dt / (float)_f.H));
         ctx.Barrier(_corTmp);
         (_cor, _corTmp) = (_corTmp, _cor);
     }
 
     private void Contorno(ref readonly ComputeContext ctx, ReadWriteBuffer<float> u, ReadWriteBuffer<float> v)
     {
-        ctx.For(_ny + 1, new ContornoLateral(u, v, _solido, _nx, _s, _lados, (float)_f.VelocidadeEntrada));
+        ctx.For(_ny + 1, new ContornoLateral(u, v, _entrada, _nx, _ny, _s, _lados));
         ctx.Barrier(u); ctx.Barrier(v);
         ctx.For(_s, new ContornoPisoTeto(u, v, _ny, _s, _f.PisoTetoLiso ? 1 : -1, _f.PisoTetoLiso ? 0 : 2 * (float)_f.VelocidadeTampa));
         ctx.Barrier(u); ctx.Barrier(v);
@@ -172,8 +177,8 @@ public sealed class AceleradorGpu : IDisposable
     private void Estagio(ref readonly ComputeContext ctx, ReadWriteBuffer<float> u, ReadWriteBuffer<float> v,
         ReadWriteBuffer<float> uDest, ReadWriteBuffer<float> vDest, float w, float dt)
     {
-        ctx.For(_nx + 1, _ny + 1, new Estagio(u, v, _u, _v, uDest, vDest, _fx, _fy, _tipoU, _tipoV, _nx, _ny, _s, _u0, _u1,
-            (float)_f.H, _f.ComViscosidade ? (float)_f.Viscosidade : 0, _f.ComConveccao ? 1 : 0, dt, w));
+        ctx.For(_nx + 1, _ny + 1, new Estagio(u, v, _u, _v, uDest, vDest, _x, _fx, _fy, _geoU, _geoV, _nx, _ny, _s, _u0, _u1, _periodico,
+            (float)_f.H, _f.ComViscosidade ? (float)_f.Viscosidade : 0, _f.ComConveccao ? 1 : 0, _f.ComPressao ? 1 : 0, dt, w));
         ctx.Barrier(uDest); ctx.Barrier(vDest);
     }
 
@@ -181,10 +186,10 @@ public sealed class AceleradorGpu : IDisposable
     {
         if (!_f.ComPressao) return;
         float e = (float)_f.H / dt;
-        ctx.For(_nx, _ny, new Divergencia(u, v, _b, _solido, _nx, _s, _periodico, e));
+        ctx.For(_nx, _ny, new Divergencia(u, v, _b, _geoU, _geoV, _nx, _s, _periodico, e));
         ctx.Barrier(_b);
         for (int c = 0; c < Ciclos; c++) CicloV(in ctx);
-        ctx.For(_nx + 1, _ny, new Corrigir(u, v, _x, _tipoU, _tipoV, _nx, _s, _u0, _u1, _periodico, e));
+        ctx.For(_nx + 1, _ny, new Corrigir(u, v, _x, _geoU, _geoV, _nx, _s, _u0, _u1, _periodico, e));
         ctx.Barrier(u); ctx.Barrier(v);
     }
 

@@ -8,6 +8,9 @@ public enum Lateral { Parede, ParedeLisa, EntradaSaida, Periodica }
 /// Malha deslocada (MAC): u nas faces verticais, v nas horizontais, p no centro.
 /// Convecção em forma conservativa com limitador de Koren, difusão central,
 /// Runge-Kutta 2 (SSP) e projeção da pressão em cada estágio.
+///
+/// Os sólidos são dados pela distância até a superfície, não por células cheias ou vazias. Nas células cortadas,
+/// a vazão usa a fração aberta de cada face e o atrito usa a distância real até a parede.
 /// </summary>
 public sealed class Fluido2D
 {
@@ -26,6 +29,8 @@ public sealed class Fluido2D
     public double ToleranciaDivergencia = 2e-3;
     public bool ComConveccao = true, ComPressao = true, ComViscosidade = true;
     public Func<double, (double R, double G, double B)>? CorantePorAltura;
+    /// <summary>Forma do perfil de entrada em função de y; multiplica VelocidadeEntrada. Sem ele, a entrada é uniforme.</summary>
+    public Func<double, double>? PerfilEntrada;
 
     public double[] U, V;
     public readonly double[] Fx, Fy;
@@ -36,9 +41,13 @@ public sealed class Fluido2D
     private double[] _u1, _v1;
     private readonly double[] _du, _dv;
     private double[] _corTmp;
-    private readonly bool[] _solido;
-    // 0 = face livre; 1 = face na superfície de um sólido; 2 = face dentro do sólido
-    private readonly byte[] _tipoU, _tipoV;
+    // Distância com sinal até o sólido (positiva no fluido), em pontos espaçados de H/2: cantos, faces e centros.
+    private readonly double[] _dist;
+    private readonly bool[] _solido;            // células sem nenhuma face aberta
+    private readonly double[] _abU, _abV;       // fração aberta de cada face, 0 a 1
+    private readonly double[] _atritoU, _atritoV; // soma de H/distância das paredes vizinhas à face
+    private readonly bool[] _juntoU, _juntoV;   // faces no sólido ou cuja equação é alterada por ele
+    private readonly byte[] _paredeU, _paredeV; // vizinhos do outro lado da parede: 1 leste, 2 oeste, 4 norte, 8 sul
 
     public double Tempo { get; private set; }
     public double UltimoDt { get; private set; }
@@ -53,7 +62,11 @@ public sealed class Fluido2D
         _u1 = new double[n]; _v1 = new double[n]; _du = new double[n]; _dv = new double[n];
         _corTmp = new double[n];
         for (int c = 0; c < 3; c++) Corante[c] = new double[n];
-        _solido = new bool[n]; _tipoU = new byte[n]; _tipoV = new byte[n];
+        _dist = new double[(2 * nx + 1) * (2 * ny + 1)];
+        Array.Fill(_dist, 1e3);
+        _solido = new bool[n]; _abU = new double[n]; _abV = new double[n];
+        _atritoU = new double[n]; _atritoV = new double[n]; _paredeU = new byte[n]; _paredeV = new byte[n];
+        _juntoU = new bool[n]; _juntoV = new bool[n];
         Solver = new SolverPressao(nx, ny, lados == Lateral.Periodica);
         AtualizarGeometria();
     }
@@ -62,8 +75,9 @@ public sealed class Fluido2D
 
     /// <summary>Mudam sempre que a CPU altera o estado ou a geometria, para a GPU saber o que reenviar.</summary>
     internal int VersaoEstado { get; private set; }
-    internal int VersaoGeometria { get; private set; }
-    internal (byte[] U, byte[] V, bool[] Solido) Mascaras => (_tipoU, _tipoV, _solido);
+    public int VersaoGeometria { get; private set; }
+    internal (double[] Abertura, double[] Atrito, byte[] Parede) GeometriaU => (_abU, _atritoU, _paredeU);
+    internal (double[] Abertura, double[] Atrito, byte[] Parede) GeometriaV => (_abV, _atritoV, _paredeV);
     internal (int De, int Ate) FaixaU => (U0, U1);
     internal bool TemForca => _temForca;
 
@@ -93,15 +107,29 @@ public sealed class Fluido2D
     private int U0 => Lados == Lateral.Periodica ? 0 : 1;
     private int U1 => Lados == Lateral.EntradaSaida ? Nx : Nx - 1;
 
+    /// <summary>Célula totalmente dentro de um sólido.</summary>
     public bool Solido(int i, int j) => i >= 0 && i < Nx && j >= 0 && j < Ny && _solido[I(i, j)];
+
+    /// <summary>Distância com sinal até o sólido mais próximo; negativa dentro dele.</summary>
+    public double DistanciaAoSolido(double x, double y)
+    {
+        double a = Math.Clamp(2 * x / H, 0, 2 * Nx - 1e-9), b = Math.Clamp(2 * y / H, 0, 2 * Ny - 1e-9);
+        int i = (int)a, j = (int)b, k = j * (2 * Nx + 1) + i;
+        double fx = a - i, fy = b - j;
+        return (1 - fy) * ((1 - fx) * _dist[k] + fx * _dist[k + 1]) + fy * ((1 - fx) * _dist[k + 2 * Nx + 1] + fx * _dist[k + 2 * Nx + 2]);
+    }
+
+    internal double Entrada(int j) => _abU[I(0, j)] > 0 ? VelocidadeEntrada * (PerfilEntrada?.Invoke((j + 0.5) * H) ?? 1) : 0;
+
     public double Pressao(int i, int j) => ComPressao ? Solver.P[Solver.Indice(i, j)] : 0;
 
     // ───────────────────────── Geometria ─────────────────────────
 
-    public void DefinirSolidos(Func<double, double, bool> dentro)
+    /// <param name="distancia">Distância com sinal até a superfície: positiva no fluido, negativa no sólido.</param>
+    public void DefinirSolidos(Func<double, double, double> distancia)
     {
-        for (int j = 0; j < Ny; j++)
-            for (int i = 0; i < Nx; i++) _solido[I(i, j)] = dentro((i + 0.5) * H, (j + 0.5) * H);
+        for (int b = 0; b <= 2 * Ny; b++)
+            for (int a = 0; a <= 2 * Nx; a++) _dist[b * (2 * Nx + 1) + a] = distancia(0.5 * a * H, 0.5 * b * H);
         AtualizarGeometria();
     }
 
@@ -111,20 +139,23 @@ public sealed class Fluido2D
     /// </summary>
     public bool Pincel(double x, double y, double raio, bool solido)
     {
-        var antes = (bool[])_solido.Clone();
-        int margem = Lados == Lateral.EntradaSaida ? 6 : 0;
-        for (int j = 0; j < Ny; j++)
-            for (int i = margem; i < Nx - margem; i++)
+        var antes = (double[])_dist.Clone();
+        int margem = Lados == Lateral.EntradaSaida ? 12 : 0;
+        for (int b = 0; b <= 2 * Ny; b++)
+            for (int a = margem; a <= 2 * Nx - margem; a++)
             {
-                double dx = (i + 0.5) * H - x, dy = (j + 0.5) * H - y;
-                if (dx * dx + dy * dy <= raio * raio) _solido[I(i, j)] = solido;
+                double dx = 0.5 * a * H - x, dy = 0.5 * b * H - y, d = Math.Sqrt(dx * dx + dy * dy) - raio;
+                int k = b * (2 * Nx + 1) + a;
+                // União com o disco para pintar; diferença para apagar.
+                _dist[k] = solido ? Math.Min(_dist[k], d) : Math.Max(_dist[k], -d);
             }
+        AtualizarGeometria();
         if (Lados == Lateral.EntradaSaida && !TemPassagem())
         {
-            Array.Copy(antes, _solido, antes.Length);
+            Array.Copy(antes, _dist, antes.Length);
+            AtualizarGeometria();
             return false;
         }
-        AtualizarGeometria();
         return true;
     }
 
@@ -138,9 +169,10 @@ public sealed class Fluido2D
         {
             var (i, j) = pilha.Pop();
             if (i == Nx - 1) return true;
-            foreach (var (a, b) in new[] { (i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1) })
+            int k = I(i, j);
+            foreach (var (a, b, ab) in new[] { (i + 1, j, _abU[k + 1]), (i - 1, j, _abU[k]), (i, j + 1, _abV[k + S]), (i, j - 1, _abV[k]) })
             {
-                if (a < 0 || a >= Nx || b < 0 || b >= Ny || _solido[I(a, b)] || visto[I(a, b)]) continue;
+                if (ab == 0 || a < 0 || a >= Nx || b < 0 || b >= Ny || visto[I(a, b)]) continue;
                 visto[I(a, b)] = true; pilha.Push((a, b));
             }
         }
@@ -150,31 +182,77 @@ public sealed class Fluido2D
     private void AtualizarGeometria()
     {
         bool per = Lados == Lateral.Periodica;
-        bool Sol(int i, int j) => Solido(per ? (i + Nx) % Nx : i, j);
         VersaoGeometria++; VersaoEstado++;
         TemSolido = false;
+        int la = 2 * Nx + 1;
+        double Dist(int a, int b) => _dist[Math.Clamp(b, 0, 2 * Ny) * la + (per ? (a + 2 * Nx) % (2 * Nx) : Math.Clamp(a, 0, 2 * Nx))];
+
+        // Fração do segmento p–q que fica no fluido, supondo a distância linear entre os dois pontos.
+        static double Fracao(double p, double q) => p >= 0 && q >= 0 ? 1 : p < 0 && q < 0 ? 0 : Math.Max(p, q) / (Math.Abs(p) + Math.Abs(q));
+        static double Abertura(double p, double m, double q)
+        {
+            double f = 0.5 * (Fracao(p, m) + Fracao(m, q));
+            return f < 0.02 ? 0 : f; // frestas ínfimas só atrapalhariam o solver de pressão
+        }
+        void Paredes(int a, int b, int k, double[] abertura, double[] atrito, byte[] parede)
+        {
+            atrito[k] = 0; parede[k] = 0;
+            if (abertura[k] == 0) return;
+            double d = Dist(a, b);
+            // Face aberta cujo centro já está no sólido: velocidade praticamente nula.
+            if (d <= 0) { atrito[k] = 80; parede[k] = 15; return; }
+            for (int v = 0; v < 4; v++)
+            {
+                double viz = v switch { 0 => Dist(a + 2, b), 1 => Dist(a - 2, b), 2 => Dist(a, b + 2), _ => Dist(a, b - 2) };
+                if (viz >= 0) continue;
+                parede[k] |= (byte)(1 << v);
+                atrito[k] += 1 / Math.Max(d / (d - viz), 0.01);
+            }
+        }
+        for (int j = 0; j <= Ny; j++)
+            for (int i = 0; i <= Nx; i++)
+            {
+                int k = I(i, j), a = 2 * i, b = 2 * j;
+                if (j < Ny)
+                {
+                    _abU[k] = Abertura(Dist(a, b), Dist(a, b + 1), Dist(a, b + 2));
+                    Paredes(a, b + 1, k, _abU, _atritoU, _paredeU);
+                    if (_abU[k] == 0) U[k] = 0;
+                }
+                if (i < Nx)
+                {
+                    _abV[k] = Abertura(Dist(a, b), Dist(a + 1, b), Dist(a + 2, b));
+                    Paredes(a + 1, b, k, _abV, _atritoV, _paredeV);
+                    if (_abV[k] == 0) V[k] = 0;
+                }
+            }
+        // Fantasmas laterais, lidas pelos fluxos junto às bordas.
+        for (int j = 0; j <= Ny; j++)
+        {
+            int e = I(0, j), d = I(Nx, j);
+            _abU[e - 1] = per ? _abU[d - 1] : _abU[e]; _abU[d + 1] = per ? _abU[e + 1] : _abU[d];
+            _abV[e - 1] = per ? _abV[d - 1] : _abV[e]; _abV[d] = _abV[d + 1] = per ? _abV[e] : _abV[d - 1];
+        }
         for (int j = 0; j < Ny; j++)
-            for (int i = 0; i < Nx; i++) TemSolido |= _solido[I(i, j)];
+            for (int i = 0; i < Nx; i++)
+            {
+                int k = I(i, j);
+                _solido[k] = _abU[k] + _abU[k + 1] + _abV[k] + _abV[k + S] == 0;
+                TemSolido |= _abU[k] < 1 || _abV[k] < 1;
+            }
         for (int j = 0; j < Ny; j++)
             for (int i = 0; i <= Nx; i++)
             {
                 int k = I(i, j);
-                _tipoU[k] = (byte)((Sol(i - 1, j) ? 1 : 0) + (Sol(i, j) ? 1 : 0));
-                if (_tipoU[k] != 0) U[k] = 0;
-            }
-        for (int j = 0; j <= Ny; j++)
-            for (int i = 0; i < Nx; i++)
-            {
-                int k = I(i, j);
-                _tipoV[k] = (byte)((Sol(i, j - 1) ? 1 : 0) + (Sol(i, j) ? 1 : 0));
-                if (_tipoV[k] != 0) V[k] = 0;
+                _juntoU[k] = _paredeU[k] != 0 || _abU[k] * _abU[k + 1] * _abU[k - 1] * _abV[k] * _abV[k - 1] * _abV[k + S] * _abV[k + S - 1] < 1;
+                _juntoV[k] = i < Nx && j > 0 && (_paredeV[k] != 0 || _abV[k] * _abV[k + S] * _abV[k - S] * _abU[k] * _abU[k + 1] * _abU[k - S] * _abU[k + 1 - S] < 1);
             }
         foreach (var c in Corante)
             for (int k = 0; k < c.Length; k++) if (_solido[k]) c[k] = 0;
 
         Solver.DefinirFaces(
-            (i, j) => _tipoU[I(i, j)] == 0 && (per || (i >= U0 && i <= U1)),
-            (i, j) => _tipoV[I(i, j)] == 0 && j > 0 && j < Ny);
+            (i, j) => per || (i >= U0 && i <= U1) ? _abU[I(i, j)] : 0,
+            (i, j) => j > 0 && j < Ny ? _abV[I(i, j)] : 0);
     }
 
     // ───────────────────────── Condições de contorno ─────────────────────────
@@ -191,7 +269,7 @@ public sealed class Fluido2D
                     v[d] = v[e]; v[d + 1] = v[e + 1]; v[e - 1] = v[d - 1]; v[e - 2] = v[d - 2];
                     break;
                 case Lateral.EntradaSaida:
-                    double ue = _solido[e] ? 0 : VelocidadeEntrada;
+                    double ue = j < Ny ? Entrada(j) : 0;
                     u[e] = u[e - 1] = u[e - 2] = ue; u[d + 1] = u[d + 2] = u[d];
                     v[e - 1] = -v[e]; v[e - 2] = -v[e + 1]; v[d] = v[d + 1] = v[d - 1];
                     break;
@@ -228,28 +306,47 @@ public sealed class Fluido2D
         return c + 0.5 * Math.Min(2 * r, Math.Min((1 + 2 * r) / 3, 2)) * b;
     }
 
-    /// <summary>(u·∇)u e ν∇²u, componente x, na face k.</summary>
+    /// <summary>
+    /// (u·∇)u e ν∇²u, componente x, na face k. A convecção usa a vazão real (velocidade × fração aberta).
+    /// Dividir pela maior abertura, e não pelo volume, mantém o passo de tempo estável em células minúsculas.
+    /// A difusão não inclui o atrito com as paredes, que é <see cref="_atritoU"/>·ν·u/H².
+    /// </summary>
     private void TermosU(double[] u, double[] v, int k, out double conv, out double visc)
     {
         int s = S;
-        double ue = 0.5 * (u[k] + u[k + 1]), uo = 0.5 * (u[k - 1] + u[k]);
-        double vn = 0.5 * (v[k - 1 + s] + v[k + s]), vs = 0.5 * (v[k - 1] + v[k]);
+        double c = _abU[k], cl = 0.5 * (c + _abU[k + 1]), co = 0.5 * (c + _abU[k - 1]);
+        double cn = 0.5 * (_abV[k - 1 + s] + _abV[k + s]), cs = 0.5 * (_abV[k - 1] + _abV[k]);
+        double ue = 0.5 * (c * u[k] + _abU[k + 1] * u[k + 1]), uo = 0.5 * (_abU[k - 1] * u[k - 1] + c * u[k]);
+        double vn = 0.5 * (_abV[k - 1 + s] * v[k - 1 + s] + _abV[k + s] * v[k + s]), vs = 0.5 * (_abV[k - 1] * v[k - 1] + _abV[k] * v[k]);
+        double vol = Math.Max(Math.Max(c, Math.Max(cl, co)), Math.Max(cn, cs));
         conv = (ue * Face(ue, u[k - 1], u[k], u[k + 1], u[k + 2]) - uo * Face(uo, u[k - 2], u[k - 1], u[k], u[k + 1])
-              + vn * Face(vn, u[k - s], u[k], u[k + s], u[k + 2 * s]) - vs * Face(vs, u[k - 2 * s], u[k - s], u[k], u[k + s])) / H;
-        double n = _tipoU[k + s] == 2 ? -u[k] : u[k + s], b = _tipoU[k - s] == 2 ? -u[k] : u[k - s];
-        visc = Nu / (H * H) * (u[k + 1] + u[k - 1] + n + b - 4 * u[k]);
+              + vn * Face(vn, u[k - s], u[k], u[k + s], u[k + 2 * s]) - vs * Face(vs, u[k - 2 * s], u[k - s], u[k], u[k + s])
+              - u[k] * (ue - uo + vn - vs)) / (H * vol);
+        visc = Nu / (H * H) * Vizinhos(u, k, _paredeU[k]);
     }
 
     /// <summary>(u·∇)u e ν∇²u, componente y, na face k.</summary>
     private void TermosV(double[] u, double[] v, int k, out double conv, out double visc)
     {
         int s = S;
-        double vn = 0.5 * (v[k] + v[k + s]), vs = 0.5 * (v[k - s] + v[k]);
-        double ue = 0.5 * (u[k + 1 - s] + u[k + 1]), uo = 0.5 * (u[k - s] + u[k]);
+        double c = _abV[k], cn = 0.5 * (c + _abV[k + s]), cs = 0.5 * (c + _abV[k - s]);
+        double cl = 0.5 * (_abU[k + 1 - s] + _abU[k + 1]), co = 0.5 * (_abU[k - s] + _abU[k]);
+        double vn = 0.5 * (c * v[k] + _abV[k + s] * v[k + s]), vs = 0.5 * (_abV[k - s] * v[k - s] + c * v[k]);
+        double ue = 0.5 * (_abU[k + 1 - s] * u[k + 1 - s] + _abU[k + 1] * u[k + 1]), uo = 0.5 * (_abU[k - s] * u[k - s] + _abU[k] * u[k]);
+        double vol = Math.Max(Math.Max(c, Math.Max(cl, co)), Math.Max(cn, cs));
         conv = (vn * Face(vn, v[k - s], v[k], v[k + s], v[k + 2 * s]) - vs * Face(vs, v[k - 2 * s], v[k - s], v[k], v[k + s])
-              + ue * Face(ue, v[k - 1], v[k], v[k + 1], v[k + 2]) - uo * Face(uo, v[k - 2], v[k - 1], v[k], v[k + 1])) / H;
-        double l = _tipoV[k + 1] == 2 ? -v[k] : v[k + 1], o = _tipoV[k - 1] == 2 ? -v[k] : v[k - 1];
-        visc = Nu / (H * H) * (v[k + s] + v[k - s] + l + o - 4 * v[k]);
+              + ue * Face(ue, v[k - 1], v[k], v[k + 1], v[k + 2]) - uo * Face(uo, v[k - 2], v[k - 1], v[k], v[k + 1])
+              - v[k] * (ue - uo + vn - vs)) / (H * vol);
+        visc = Nu / (H * H) * Vizinhos(v, k, _paredeV[k]);
+    }
+
+    /// <summary>Soma das diferenças para os vizinhos que não estão atrás de uma parede.</summary>
+    private double Vizinhos(double[] c, int k, byte parede)
+    {
+        double m = c[k];
+        if (parede == 0) return c[k + 1] + c[k - 1] + c[k + S] + c[k - S] - 4 * m;
+        return ((parede & 1) != 0 ? 0 : c[k + 1] - m) + ((parede & 2) != 0 ? 0 : c[k - 1] - m)
+             + ((parede & 4) != 0 ? 0 : c[k + S] - m) + ((parede & 8) != 0 ? 0 : c[k - S] - m);
     }
 
     private void Derivada(double[] u, double[] v)
@@ -262,7 +359,7 @@ public sealed class Fluido2D
                 for (int i = U0; i <= U1; i++)
                 {
                     int k = I(i, j);
-                    if (_tipoU[k] != 0) { _du[k] = 0; continue; }
+                    if (_abU[k] == 0) { _du[k] = 0; continue; }
                     TermosU(u, v, k, out double a, out double d);
                     _du[k] = d - c * a + Fx[k];
                 }
@@ -270,7 +367,7 @@ public sealed class Fluido2D
                 for (int i = 0; i < Nx; i++)
                 {
                     int k = I(i, j);
-                    if (_tipoV[k] != 0) { _dv[k] = 0; continue; }
+                    if (_abV[k] == 0) { _dv[k] = 0; continue; }
                     TermosV(u, v, k, out double a, out double d);
                     _dv[k] = d - c * a + Fy[k];
                 }
@@ -324,13 +421,33 @@ public sealed class Fluido2D
 
     private void Somar(double[] u, double[] v, double[] u0, double[] v0, double w, double dt)
     {
+        double[] p = Solver.P;
+        double a = (1 - w) * dt, atrito = a * Nu / (H * H), grad = ComPressao ? a / H : 0;
         for (int j = 0; j < Ny; j++)
         {
-            for (int i = U0; i <= U1; i++) { int k = I(i, j); u[k] = w * u0[k] + (1 - w) * (u[k] + dt * _du[k]); }
+            for (int i = U0; i <= U1; i++)
+            {
+                int k = I(i, j);
+                double r = w * u0[k] + (1 - w) * (u[k] + dt * _du[k]);
+                if (_atritoU[k] > 0) { int q = Solver.Indice(i, j); r = ComAtrito(r, atrito * _atritoU[k], grad * (p[q] - p[q - 1])); }
+                u[k] = r;
+            }
             if (j == 0) continue;
-            for (int i = 0; i < Nx; i++) { int k = I(i, j); v[k] = w * v0[k] + (1 - w) * (v[k] + dt * _dv[k]); }
+            for (int i = 0; i < Nx; i++)
+            {
+                int k = I(i, j);
+                double r = w * v0[k] + (1 - w) * (v[k] + dt * _dv[k]);
+                if (_atritoV[k] > 0) { int q = Solver.Indice(i, j); r = ComAtrito(r, atrito * _atritoV[k], grad * (p[q] - p[q - Solver.Passo])); }
+                v[k] = r;
+            }
         }
     }
+
+    /// <summary>
+    /// Atrito da parede de forma implícita, porque ela pode estar arbitrariamente perto. O gradiente de pressão anterior
+    /// entra na conta e sai em seguida (a projeção o aplica), para que o regime permanente não dependa do passo de tempo.
+    /// </summary>
+    private static double ComAtrito(double u, double atrito, double gradiente) => (u - gradiente) / (1 + atrito) + gradiente;
 
     /// <summary>Acha a pressão que torna ∇·u = 0 e subtrai seu gradiente da velocidade.</summary>
     private void Projetar(double[] u, double[] v, double dt)
@@ -345,7 +462,7 @@ public sealed class Fluido2D
                 for (int i = 0; i < Nx; i++)
                 {
                     int k = I(i, j);
-                    Solver.B[Solver.Indice(i, j)] = _solido[k] ? 0 : -e * (u[k + 1] - u[k] + v[k + S] - v[k]);
+                    Solver.B[Solver.Indice(i, j)] = -e * (_abU[k + 1] * u[k + 1] - _abU[k] * u[k] + _abV[k + S] * v[k + S] - _abV[k] * v[k]);
                 }
         });
         Solver.Resolver(ToleranciaDivergencia * H * e);
@@ -357,13 +474,13 @@ public sealed class Fluido2D
                 for (int i = U0; i <= U1; i++)
                 {
                     int k = I(i, j), q = Solver.Indice(i, j);
-                    if (_tipoU[k] == 0) u[k] -= (p[q] - p[q - 1]) / e;
+                    if (_abU[k] > 0) u[k] -= (p[q] - p[q - 1]) / e;
                 }
                 if (j == 0) continue;
                 for (int i = 0; i < Nx; i++)
                 {
                     int k = I(i, j), q = Solver.Indice(i, j);
-                    if (_tipoV[k] == 0) v[k] -= (p[q] - p[q - Solver.Passo]) / e;
+                    if (_abV[k] > 0) v[k] -= (p[q] - p[q - Solver.Passo]) / e;
                 }
             }
         });
@@ -402,10 +519,12 @@ public sealed class Fluido2D
                     {
                         int k = I(i, j);
                         if (_solido[k]) { n[k] = 0; continue; }
-                        double uo = U[k], ue = U[k + 1], vs = V[k], vn = V[k + S];
+                        double ao = _abU[k], ae = _abU[k + 1], asul = _abV[k], an = _abV[k + S];
+                        double uo = ao * U[k], ue = ae * U[k + 1], vs = asul * V[k], vn = an * V[k + S];
+                        double vol = Math.Max(Math.Max(ao, ae), Math.Max(asul, an));
                         double fluxo = ue * Face(ue, c[k - 1], c[k], c[k + 1], c[k + 2]) - uo * Face(uo, c[k - 2], c[k - 1], c[k], c[k + 1])
                                      + vn * Face(vn, c[k - S], c[k], c[k + S], c[k + 2 * S]) - vs * Face(vs, c[k - 2 * S], c[k - S], c[k], c[k + S]);
-                        n[k] = Math.Clamp(c[k] - a * (fluxo - c[k] * (ue - uo + vn - vs)), 0, 1);
+                        n[k] = Math.Clamp(c[k] - a / vol * (fluxo - c[k] * (ue - uo + vn - vs)), 0, 1);
                     }
             });
             (Corante[canal], _corTmp) = (n, c);
@@ -451,8 +570,8 @@ public sealed class Fluido2D
             for (int i = 0; i <= Nx; i++)
             {
                 int k = I(i, j);
-                if (j < Ny) U[k] = _tipoU[k] == 0 ? u(i * H, (j + 0.5) * H) : 0;
-                if (i < Nx) V[k] = _tipoV[k] == 0 ? v((i + 0.5) * H, j * H) : 0;
+                if (j < Ny) U[k] = _abU[k] > 0 ? u(i * H, (j + 0.5) * H) : 0;
+                if (i < Nx) V[k] = _abV[k] > 0 ? v((i + 0.5) * H, j * H) : 0;
             }
         VersaoEstado++;
         Projetar(U, V, 1);
@@ -494,7 +613,7 @@ public sealed class Fluido2D
     public double Divergencia(int i, int j)
     {
         int k = I(i, j);
-        return _solido[k] ? 0 : (U[k + 1] - U[k] + V[k + S] - V[k]) / H;
+        return (_abU[k + 1] * U[k + 1] - _abU[k] * U[k] + _abV[k + S] * V[k + S] - _abV[k] * V[k]) / H;
     }
 
     /// <summary>Energia cinética ½∫|u|² e enstrofia ½∫ω².</summary>
@@ -544,8 +663,9 @@ public sealed class Fluido2D
     {
         int k = I(i, j);
         if (Lados == Lateral.Periodica && i == Nx) k = I(i = 0, j);
-        if (_tipoU[k] != 0 || i < U0 || i > U1) return;
+        if (_abU[k] == 0 || i < U0 || i > U1) return;
         TermosU(U, V, k, out double a, out double d);
+        d -= Nu / (H * H) * _atritoU[k] * U[k];
         int q = Solver.Indice(i, j);
         double g = ComPressao ? (Solver.P[q] - Solver.P[q - 1]) / H : 0;
         s[0] += d - c * a - g; s[1] += c * a; s[2] += g; s[3] += d;
@@ -554,51 +674,60 @@ public sealed class Fluido2D
     private void FaceV(int i, int j, double c, Span<double> s)
     {
         int k = I(i, j);
-        if (_tipoV[k] != 0 || j == 0 || j == Ny) return;
+        if (_abV[k] == 0 || j == 0 || j == Ny) return;
         TermosV(U, V, k, out double a, out double d);
+        d -= Nu / (H * H) * _atritoV[k] * V[k];
         int q = Solver.Indice(i, j);
         double g = ComPressao ? (Solver.P[q] - Solver.P[q - Solver.Passo]) / H : 0;
         s[0] += d - c * a - g; s[1] += c * a; s[2] += g; s[3] += d;
     }
 
     /// <summary>
-    /// Força do fluido sobre os sólidos (arrasto, sustentação): pressão nas superfícies
-    /// mais o fluxo de quantidade de movimento absorvido pelas faces da parede.
+    /// Força do fluido sobre os sólidos (arrasto, sustentação), pelo balanço de quantidade de movimento: tudo o que entra
+    /// na faixa de faces junto aos sólidos e vem do fluido livre. Usa os mesmos fluxos do esquema, então equivale a medir
+    /// numa caixa distante, e evita estimar a pressão exatamente na parede. Despreza a inércia do fluido dentro da faixa.
     /// </summary>
     public (double Fx, double Fy) ForcaNosSolidos()
     {
         if (!TemSolido) return (0, 0);
-        double c = ComConveccao ? 1 : 0, h2 = H * H;
-        return Paralelo.Reduzir(Ny, Nx * 3, (j0, j1) =>
+        double nu = Nu / H, c = ComConveccao ? 1 : 0;
+        return Paralelo.Reduzir(Ny, Nx * 2, (j0, j1) =>
         {
             double fx = 0, fy = 0;
+            int s = S;
+            double[] u = U, v = V;
             for (int j = j0; j < j1; j++)
-                for (int i = U0; i <= U1; i++)
+                for (int i = 1; i < Nx; i++)
                 {
                     int k = I(i, j);
-                    if (_tipoU[k] == 1)
+                    // Entre faces vizinhas em x (atravessa a célula i) e em y (atravessa o canto).
+                    if (_juntoU[k] != _juntoU[k + 1])
                     {
-                        fx += Solido(i, j) ? Pressao(i - 1, j) * H : -Pressao(i, j) * H;
-                        TermosU(U, V, k, out double a, out double d);
-                        fx += h2 * (d - c * a);
+                        double q = 0.5 * (u[k] + u[k + 1]);
+                        double fluxo = c * q * Face(q, u[k - 1], u[k], u[k + 1], u[k + 2]) - nu * (u[k + 1] - u[k]) + Pressao(i, j);
+                        fx += _juntoU[k] ? -fluxo : fluxo;
                     }
-                    else if (_tipoU[k] == 0)
-                        fx += 2 * Nu * U[k] * ((_tipoU[k + S] == 2 ? 1 : 0) + (_tipoU[k - S] == 2 ? 1 : 0));
-                }
-            for (int j = Math.Max(j0, 1); j < j1; j++)
-                for (int i = 0; i < Nx; i++)
-                {
-                    int k = I(i, j);
-                    if (_tipoV[k] == 1)
+                    if (j + 1 < Ny && _juntoU[k] != _juntoU[k + s])
                     {
-                        fy += Solido(i, j) ? Pressao(i, j - 1) * H : -Pressao(i, j) * H;
-                        TermosV(U, V, k, out double a, out double d);
-                        fy += h2 * (d - c * a);
+                        double q = 0.5 * (v[k - 1 + s] + v[k + s]);
+                        double fluxo = c * q * Face(q, u[k - s], u[k], u[k + s], u[k + 2 * s]) - nu * (u[k + s] - u[k]);
+                        fx += _juntoU[k] ? -fluxo : fluxo;
                     }
-                    else if (_tipoV[k] == 0)
-                        fy += 2 * Nu * V[k] * ((_tipoV[k + 1] == 2 ? 1 : 0) + (_tipoV[k - 1] == 2 ? 1 : 0));
+                    if (j == 0) continue;
+                    if (j + 1 < Ny && _juntoV[k] != _juntoV[k + s])
+                    {
+                        double q = 0.5 * (v[k] + v[k + s]);
+                        double fluxo = c * q * Face(q, v[k - s], v[k], v[k + s], v[k + 2 * s]) - nu * (v[k + s] - v[k]) + Pressao(i, j);
+                        fy += _juntoV[k] ? -fluxo : fluxo;
+                    }
+                    if (i + 1 < Nx && _juntoV[k] != _juntoV[k + 1])
+                    {
+                        double q = 0.5 * (u[k + 1 - s] + u[k + 1]);
+                        double fluxo = c * q * Face(q, v[k - 1], v[k], v[k + 1], v[k + 2]) - nu * (v[k + 1] - v[k]);
+                        fy += _juntoV[k] ? -fluxo : fluxo;
+                    }
                 }
-            return (fx, fy);
+            return (fx * H, fy * H);
         }, (a, b) => a + b);
     }
 }

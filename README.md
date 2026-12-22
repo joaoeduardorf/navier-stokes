@@ -32,7 +32,11 @@ A curva fica tracejada quando a malha deixa de resolver as menores estruturas. A
 O 2D tem duas implementações do mesmo esquema: `Fluido2D.cs`, na CPU em precisão dupla, é a referência; `NavierStokes.Gpu`
 repete os laços em shaders, em precisão simples, e resolve a pressão só com multigrid. A validação compara as duas.
 
-Limitações: os sólidos 2D têm contorno em degraus do tamanho da célula, e com Reynolds alto a malha borra os turbilhões mais finos.
+Os obstáculos 2D são descritos pela distância até a superfície. Nas células que a parede corta, a vazão usa a fração aberta
+de cada face e o atrito usa a distância real, então o contorno é liso mesmo em malhas grossas. A força sobre eles vem do
+balanço de quantidade de movimento ao redor.
+
+Limitação: com Reynolds alto a malha borra os turbilhões mais finos.
 
 ## Validação
 
@@ -42,6 +46,6 @@ dotnet run -c Release --project src/NavierStokes.Validacao
 
 Leva de um a alguns minutos, conforme a carga da máquina. Para rodar só uma parte, passe um trecho do título
 (`-- 3D`, `-- Cilindro`, `-- GPU`). Compara com soluções exatas (Taylor-Green 2D, fluxo ABC), com os dados de Ghia et al. (1982)
-para a cavidade, com a frequência de vórtices do cilindro e com o balanço de energia em 3D.
+para a cavidade, com o arrasto e a sustentação de Schäfer e Turek (1996) e a frequência de vórtices para o cilindro, e com o balanço de energia em 3D.
 
 `NavierStokes.App --captura <pasta>` percorre as cenas e salva uma imagem de cada.

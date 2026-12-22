@@ -18,10 +18,10 @@ public sealed record Cena(
         return c[(int)(y * 20) % c.Length];
     }
 
-    private static Fluido2D Tunel(int ny, double razao, bool liso, Func<double, double, bool> solido)
+    private static Fluido2D Tunel(int ny, double razao, bool liso, Func<double, double, double> distancia)
     {
         var f = new Fluido2D((int)(ny * razao), ny, 1, Lateral.EntradaSaida, liso) { CorantePorAltura = Faixas };
-        f.DefinirSolidos(solido);
+        f.DefinirSolidos(distancia);
         // Um sopro assimétrico no começo quebra a simetria perfeita, que o computador manteria por muito tempo.
         f.DefinirVelocidade((_, _) => 1, (x, y) => 0.15 * Math.Exp(-(Math.Pow(x - 0.9, 2) + Math.Pow(y - 0.5, 2)) / 0.02));
         PintarTudo(f, (_, y) => Faixas(y));
@@ -42,15 +42,31 @@ public sealed record Cena(
 
     public const double DiametroCilindro = 0.15;
 
-    private static bool Aerofolio(double x, double y)
+    // NACA 0015, corda 0,5, inclinado 14° em torno do quarto de corda
+    private const double Corda = 0.5, CentroX = 0.55, CentroY = 0.52;
+    private static readonly double AnguloAsa = 14 * Math.PI / 180;
+
+    private static double MeiaEspessura(double s) =>
+        0.75 * (0.2969 * Math.Sqrt(s) - 0.1260 * s - 0.3516 * s * s + 0.2843 * s * s * s - 0.1015 * s * s * s * s);
+
+    /// <summary>Contorno superior em coordenadas da corda; pontos mais densos no nariz, onde a curva é fechada.</summary>
+    private static readonly (double S, double N)[] Dorso =
+        [.. Enumerable.Range(0, 81).Select(k => { double s = Math.Pow(k / 80.0, 2); return (s, MeiaEspessura(s)); }), (1.0, 0.0)];
+
+    private static double DistanciaAerofolio(double x, double y)
     {
-        // NACA 0015, corda 0,5, inclinado 14° em torno do quarto de corda
-        const double corda = 0.5, ang = 14 * Math.PI / 180;
-        double dx = x - 0.55, dy = y - 0.52;
-        double s = (dx * Math.Cos(ang) - dy * Math.Sin(ang)) / corda + 0.25, n = (dx * Math.Sin(ang) + dy * Math.Cos(ang)) / corda;
-        if (s < 0 || s > 1) return false;
-        double t = 0.75 * (0.2969 * Math.Sqrt(s) - 0.1260 * s - 0.3516 * s * s + 0.2843 * s * s * s - 0.1015 * s * s * s * s);
-        return Math.Abs(n) <= t;
+        double dx = x - CentroX, dy = y - CentroY, co = Math.Cos(AnguloAsa), se = Math.Sin(AnguloAsa);
+        double s = (dx * co - dy * se) / Corda + 0.25, n = Math.Abs(dx * se + dy * co) / Corda; // o perfil é simétrico
+        if (s < -0.3 || s > 1.3 || n > 0.4) return 0.05; // longe: basta saber que é fluido
+        double menor = double.MaxValue;
+        for (int k = 1; k < Dorso.Length; k++)
+        {
+            double ex = Dorso[k].S - Dorso[k - 1].S, ey = Dorso[k].N - Dorso[k - 1].N, px = s - Dorso[k - 1].S, py = n - Dorso[k - 1].N;
+            double t = Math.Clamp((px * ex + py * ey) / (ex * ex + ey * ey), 0, 1);
+            menor = Math.Min(menor, Math.Pow(px - t * ex, 2) + Math.Pow(py - t * ey, 2));
+        }
+        bool dentro = s is > 0 and < 1 && n < MeiaEspessura(s);
+        return (dentro ? -1 : 1) * Math.Sqrt(menor) * Corda;
     }
 
     public static readonly IReadOnlyList<Cena> Todas =
@@ -59,17 +75,17 @@ public sealed record Cena(
             "O fluido contorna o cilindro. Acima de Re ≈ 47 a esteira deixa de ser estável e solta vórtices alternados: a rua de von Kármán.",
             "Leve o Reynolds de 20 até 200 e veja a oscilação da sustentação nascer sozinha.",
             150, 10, 3000, DiametroCilindro, true,
-            ny => Tunel(ny, 2.5, true, (x, y) => Math.Pow(x - 0.55, 2) + Math.Pow(y - 0.5, 2) < DiametroCilindro * DiametroCilindro / 4)),
+            ny => Tunel(ny, 2.5, true, (x, y) => Math.Sqrt(Math.Pow(x - 0.55, 2) + Math.Pow(y - 0.5, 2)) - DiametroCilindro / 2)),
 
         new("Asa inclinada",
             "Um perfil NACA 0015 a 14°. O ar descola do dorso, forma bolhas de recirculação e a sustentação flutua.",
             "Compare Re 100 com Re 3000 na visualização de pressão: a baixa pressão no dorso é o que ergue a asa.",
-            1500, 50, 5000, 0.5, true, ny => Tunel(ny, 2.5, true, Aerofolio)),
+            1500, 50, 5000, 0.5, true, ny => Tunel(ny, 2.5, true, DistanciaAerofolio)),
 
         new("Degrau",
             "O canal se abre de repente. A corrente não acompanha a quina e deixa uma bolha girando atrás do degrau.",
             "A bolha cresce com o Reynolds. Meça até onde ela vai com a sonda do mouse.",
-            300, 20, 3000, 0.5, false, ny => Tunel(ny, 3, false, (x, y) => x < 0.6 && y < 0.5)),
+            300, 20, 3000, 0.5, false, ny => Tunel(ny, 3, false, (x, y) => Math.Max(x - 0.6, y - 0.5))),
 
         new("Cavidade com tampa",
             "Caixa fechada cuja tampa desliza para a direita. É o teste clássico de códigos de fluidos: um grande vórtice e outros menores nos cantos.",

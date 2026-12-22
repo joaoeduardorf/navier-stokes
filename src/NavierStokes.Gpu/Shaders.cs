@@ -4,6 +4,7 @@ namespace NavierStokes.Gpu;
 
 // Cada shader é a versão em GPU de um laço de Fluido2D ou SolverPressao; a matemática é a mesma, em precisão simples.
 // Velocidades usam a malha com 2 células fantasmas: k = (j + 2)·s + i + 2.
+// Geometria das faces: geo.X = fração aberta, geo.Y = atrito (soma de H/distância às paredes), geo.Z = máscara de vizinhos atrás da parede.
 // Pressão usa 1 célula fantasma: q = o + (j + 1)·(nx + 2) + i + 1, com todos os níveis do multigrid no mesmo buffer.
 
 internal static class Esquema
@@ -31,7 +32,7 @@ internal static class Esquema
 [ThreadGroupSize(DefaultThreadGroupSizes.X)]
 [GeneratedComputeShaderDescriptor]
 internal readonly partial struct ContornoLateral(
-    ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadOnlyBuffer<int> solido, int nx, int s, int lados, float entrada) : IComputeShader
+    ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadOnlyBuffer<float4> entrada, int nx, int ny, int s, int lados) : IComputeShader
 {
     public void Execute()
     {
@@ -43,7 +44,7 @@ internal readonly partial struct ContornoLateral(
         }
         else if (lados == 2)
         {
-            float ue = solido[e] != 0 ? 0 : entrada;
+            float ue = ThreadIds.X < ny ? entrada[ThreadIds.X].W : 0;
             u[e] = ue; u[e - 1] = ue; u[e - 2] = ue; u[d + 1] = u[d]; u[d + 2] = u[d];
             v[e - 1] = -v[e]; v[e - 2] = -v[e + 1]; v[d] = v[d - 1]; v[d + 1] = v[d - 1];
         }
@@ -72,40 +73,59 @@ internal readonly partial struct ContornoPisoTeto(
     }
 }
 
-/// <summary>Convecção, difusão e força, e a combinação do estágio: destino = w·inicial + (1 − w)·(u + dt·L(u)).</summary>
+/// <summary>Convecção, difusão, atrito e força, e a combinação do estágio: destino = w·inicial + (1 − w)·(u + dt·L(u)).</summary>
 [ThreadGroupSize(DefaultThreadGroupSizes.XY)]
 [GeneratedComputeShaderDescriptor]
 internal readonly partial struct Estagio(
     ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadWriteBuffer<float> uIni, ReadWriteBuffer<float> vIni,
-    ReadWriteBuffer<float> uDest, ReadWriteBuffer<float> vDest, ReadOnlyBuffer<float> fx, ReadOnlyBuffer<float> fy,
-    ReadOnlyBuffer<int> tipoU, ReadOnlyBuffer<int> tipoV,
-    int nx, int ny, int s, int u0, int u1, float h, float nu, float conv, float dt, float w) : IComputeShader
+    ReadWriteBuffer<float> uDest, ReadWriteBuffer<float> vDest, ReadWriteBuffer<float> p, ReadOnlyBuffer<float> fx, ReadOnlyBuffer<float> fy,
+    ReadOnlyBuffer<float4> geoU, ReadOnlyBuffer<float4> geoV,
+    int nx, int ny, int s, int u0, int u1, int periodico, float h, float nu, float conv, float pressao, float dt, float w) : IComputeShader
 {
+    private static float Vizinhos(float m, float l, float o, float n, float b, int parede) =>
+        ((parede & 1) != 0 ? 0 : l - m) + ((parede & 2) != 0 ? 0 : o - m) + ((parede & 4) != 0 ? 0 : n - m) + ((parede & 8) != 0 ? 0 : b - m);
+
+    /// <summary>Combina o estágio e aplica o atrito da parede de forma implícita (ver Fluido2D.ComAtrito).</summary>
+    private float Combinar(float inicial, float r, float atrito, float saltoP)
+    {
+        r = w * inicial + (1 - w) * r;
+        if (atrito == 0) return r;
+        float a = (1 - w) * dt, grad = pressao * a / h * saltoP;
+        return (r - grad) / (1 + a * nu / (h * h) * atrito) + grad;
+    }
+
     public void Execute()
     {
-        int i = ThreadIds.X, j = ThreadIds.Y, k = (j + 2) * s + i + 2;
+        int i = ThreadIds.X, j = ThreadIds.Y, k = (j + 2) * s + i + 2, q = (j + 1) * (nx + 2) + i + 1;
         float a, d;
-        if (j < ny && i >= u0 && i <= u1 && tipoU[k] == 0)
+        if (j < ny && i >= u0 && i <= u1 && geoU[k].X > 0)
         {
-            float ue = 0.5f * (u[k] + u[k + 1]), uo = 0.5f * (u[k - 1] + u[k]);
-            float vn = 0.5f * (v[k - 1 + s] + v[k + s]), vs = 0.5f * (v[k - 1] + v[k]);
+            float c = geoU[k].X, al = geoU[k + 1].X, ao = geoU[k - 1].X;
+            float n1 = geoV[k - 1 + s].X, n2 = geoV[k + s].X, s1 = geoV[k - 1].X, s2 = geoV[k].X;
+            float ue = 0.5f * (c * u[k] + al * u[k + 1]), uo = 0.5f * (ao * u[k - 1] + c * u[k]);
+            float vn = 0.5f * (n1 * v[k - 1 + s] + n2 * v[k + s]), vs = 0.5f * (s1 * v[k - 1] + s2 * v[k]);
+            float vol = Hlsl.Max(Hlsl.Max(c, 0.5f * (c + Hlsl.Max(al, ao))), 0.5f * Hlsl.Max(n1 + n2, s1 + s2));
             a = (ue * Esquema.Face(ue, u[k - 1], u[k], u[k + 1], u[k + 2]) - uo * Esquema.Face(uo, u[k - 2], u[k - 1], u[k], u[k + 1])
-               + vn * Esquema.Face(vn, u[k - s], u[k], u[k + s], u[k + 2 * s]) - vs * Esquema.Face(vs, u[k - 2 * s], u[k - s], u[k], u[k + s])) / h;
-            float n = tipoU[k + s] == 2 ? -u[k] : u[k + s], b = tipoU[k - s] == 2 ? -u[k] : u[k - s];
-            d = nu / (h * h) * (u[k + 1] + u[k - 1] + n + b - 4 * u[k]);
-            uDest[k] = w * uIni[k] + (1 - w) * (u[k] + dt * (d - conv * a + fx[k]));
+               + vn * Esquema.Face(vn, u[k - s], u[k], u[k + s], u[k + 2 * s]) - vs * Esquema.Face(vs, u[k - 2 * s], u[k - s], u[k], u[k + s])
+               - u[k] * (ue - uo + vn - vs)) / (h * vol);
+            d = nu / (h * h) * Vizinhos(u[k], u[k + 1], u[k - 1], u[k + s], u[k - s], (int)geoU[k].Z);
+            int oeste = periodico != 0 && i == 0 ? q + nx - 1 : q - 1;
+            uDest[k] = Combinar(uIni[k], u[k] + dt * (d - conv * a + fx[k]), geoU[k].Y, p[q] - p[oeste]);
         }
         else uDest[k] = u[k];
 
-        if (j > 0 && j < ny && i < nx && tipoV[k] == 0)
+        if (j > 0 && j < ny && i < nx && geoV[k].X > 0)
         {
-            float vn = 0.5f * (v[k] + v[k + s]), vs = 0.5f * (v[k - s] + v[k]);
-            float ue = 0.5f * (u[k + 1 - s] + u[k + 1]), uo = 0.5f * (u[k - s] + u[k]);
+            float c = geoV[k].X, an = geoV[k + s].X, asul = geoV[k - s].X;
+            float l1 = geoU[k + 1 - s].X, l2 = geoU[k + 1].X, o1 = geoU[k - s].X, o2 = geoU[k].X;
+            float vn = 0.5f * (c * v[k] + an * v[k + s]), vs = 0.5f * (asul * v[k - s] + c * v[k]);
+            float ue = 0.5f * (l1 * u[k + 1 - s] + l2 * u[k + 1]), uo = 0.5f * (o1 * u[k - s] + o2 * u[k]);
+            float vol = Hlsl.Max(Hlsl.Max(c, 0.5f * (c + Hlsl.Max(an, asul))), 0.5f * Hlsl.Max(l1 + l2, o1 + o2));
             a = (vn * Esquema.Face(vn, v[k - s], v[k], v[k + s], v[k + 2 * s]) - vs * Esquema.Face(vs, v[k - 2 * s], v[k - s], v[k], v[k + s])
-               + ue * Esquema.Face(ue, v[k - 1], v[k], v[k + 1], v[k + 2]) - uo * Esquema.Face(uo, v[k - 2], v[k - 1], v[k], v[k + 1])) / h;
-            float l = tipoV[k + 1] == 2 ? -v[k] : v[k + 1], o = tipoV[k - 1] == 2 ? -v[k] : v[k - 1];
-            d = nu / (h * h) * (v[k + s] + v[k - s] + l + o - 4 * v[k]);
-            vDest[k] = w * vIni[k] + (1 - w) * (v[k] + dt * (d - conv * a + fy[k]));
+               + ue * Esquema.Face(ue, v[k - 1], v[k], v[k + 1], v[k + 2]) - uo * Esquema.Face(uo, v[k - 2], v[k - 1], v[k], v[k + 1])
+               - v[k] * (ue - uo + vn - vs)) / (h * vol);
+            d = nu / (h * h) * Vizinhos(v[k], v[k + 1], v[k - 1], v[k + s], v[k - s], (int)geoV[k].Z);
+            vDest[k] = Combinar(vIni[k], v[k] + dt * (d - conv * a + fy[k]), geoV[k].Y, p[q] - p[q - nx - 2]);
         }
         else vDest[k] = v[k];
     }
@@ -115,14 +135,14 @@ internal readonly partial struct Estagio(
 [ThreadGroupSize(DefaultThreadGroupSizes.XY)]
 [GeneratedComputeShaderDescriptor]
 internal readonly partial struct Divergencia(
-    ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadWriteBuffer<float> b, ReadOnlyBuffer<int> solido,
+    ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadWriteBuffer<float> b, ReadOnlyBuffer<float4> geoU, ReadOnlyBuffer<float4> geoV,
     int nx, int s, int periodico, float e) : IComputeShader
 {
     public void Execute()
     {
         int i = ThreadIds.X, j = ThreadIds.Y, k = (j + 2) * s + i + 2;
         int leste = periodico != 0 && i == nx - 1 ? k - i : k + 1;
-        b[(j + 1) * (nx + 2) + i + 1] = solido[k] != 0 ? 0 : -e * (u[leste] - u[k] + v[k + s] - v[k]);
+        b[(j + 1) * (nx + 2) + i + 1] = -e * (geoU[leste].X * u[leste] - geoU[k].X * u[k] + geoV[k + s].X * v[k + s] - geoV[k].X * v[k]);
     }
 }
 
@@ -193,15 +213,15 @@ internal readonly partial struct Prolongar(ReadWriteBuffer<float> x, ReadOnlyBuf
 [ThreadGroupSize(DefaultThreadGroupSizes.XY)]
 [GeneratedComputeShaderDescriptor]
 internal readonly partial struct Corrigir(
-    ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadWriteBuffer<float> p, ReadOnlyBuffer<int> tipoU, ReadOnlyBuffer<int> tipoV,
+    ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadWriteBuffer<float> p, ReadOnlyBuffer<float4> geoU, ReadOnlyBuffer<float4> geoV,
     int nx, int s, int u0, int u1, int periodico, float e) : IComputeShader
 {
     public void Execute()
     {
         int i = ThreadIds.X, j = ThreadIds.Y, k = (j + 2) * s + i + 2, q = (j + 1) * (nx + 2) + i + 1;
         int w = periodico != 0 && i == 0 ? q + nx - 1 : q - 1;
-        if (i >= u0 && i <= u1 && tipoU[k] == 0) u[k] -= (p[q] - p[w]) / e;
-        if (j > 0 && i < nx && tipoV[k] == 0) v[k] -= (p[q] - p[q - nx - 2]) / e;
+        if (i >= u0 && i <= u1 && geoU[k].X > 0) u[k] -= (p[q] - p[w]) / e;
+        if (j > 0 && i < nx && geoV[k].X > 0) v[k] -= (p[q] - p[q - nx - 2]) / e;
     }
 }
 
@@ -210,7 +230,7 @@ internal readonly partial struct Corrigir(
 [GeneratedComputeShaderDescriptor]
 internal readonly partial struct Transportar(
     ReadWriteBuffer<float> u, ReadWriteBuffer<float> v, ReadWriteBuffer<float4> c, ReadWriteBuffer<float4> destino,
-    ReadOnlyBuffer<float4> entrada, ReadOnlyBuffer<int> solido, int nx, int ny, int s, int lados, float a) : IComputeShader
+    ReadOnlyBuffer<float4> entrada, ReadOnlyBuffer<float4> geoU, ReadOnlyBuffer<float4> geoV, int nx, int ny, int s, int lados, float a) : IComputeShader
 {
     private float3 Cor(int i, int j)
     {
@@ -225,13 +245,15 @@ internal readonly partial struct Transportar(
     {
         int i = ThreadIds.X, j = ThreadIds.Y, k = (j + 2) * s + i + 2;
         float4 saida = default;
-        if (solido[k] == 0)
+        float ao = geoU[k].X, al = geoU[k + 1].X, asul = geoV[k].X, an = geoV[k + s].X;
+        float vol = Hlsl.Max(Hlsl.Max(ao, al), Hlsl.Max(asul, an));
+        if (vol > 0)
         {
-            float uo = u[k], ue = u[k + 1], vs = v[k], vn = v[k + s];
+            float uo = ao * u[k], ue = al * u[k + 1], vs = asul * v[k], vn = an * v[k + s];
             float3 m = Cor(i, j), o1 = Cor(i - 1, j), l1 = Cor(i + 1, j), b1 = Cor(i, j - 1), t1 = Cor(i, j + 1);
             float3 fluxo = ue * Esquema.Face3(ue, o1, m, l1, Cor(i + 2, j)) - uo * Esquema.Face3(uo, Cor(i - 2, j), o1, m, l1)
                          + vn * Esquema.Face3(vn, b1, m, t1, Cor(i, j + 2)) - vs * Esquema.Face3(vs, Cor(i, j - 2), b1, m, t1);
-            float3 r = m - a * (fluxo - m * (ue - uo + vn - vs));
+            float3 r = m - a / vol * (fluxo - m * (ue - uo + vn - vs));
             saida = new float4(Hlsl.Clamp(r, 0f, 1f), 0);
         }
         destino[j * nx + i] = saida;
