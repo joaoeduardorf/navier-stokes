@@ -27,7 +27,10 @@
                     Em 3D, um vórtice esticado gira mais rápido, como a patinadora que fecha os braços. Se a vorticidade máxima ficar limitada, a solução continua lisa. Em 2D esse esticamento não existe, e lá o problema está resolvido.
                 </TextBlock>
 
-                <TextBlock Text="Vórtice de Taylor-Green" Style="{StaticResource Rotulo}" />
+                <TextBlock Text="Como o fluido começa" Style="{StaticResource Rotulo}" />
+                <ComboBox x:Name="Comecos" HorizontalAlignment="Stretch" />
+                <TextBlock x:Name="Descricao" Style="{StaticResource Nota}" Margin="0,8,0,0" />
+                <TextBlock Text="Viscosidade" Style="{StaticResource Rotulo}" />
                 <ComboBox x:Name="Res" HorizontalAlignment="Stretch" />
                 <TextBlock Text="Malha" Style="{StaticResource Rotulo}" />
                 <ComboBox x:Name="Malhas" HorizontalAlignment="Stretch" />
@@ -36,7 +39,7 @@
 
                 <TextBlock Text="Como ler" Style="{StaticResource Rotulo}" />
                 <TextBlock Style="{StaticResource Nota}">
-                    Rode vários Reynolds e compare as curvas. Quando a linha fica tracejada, o fluido criou estruturas menores que a malha, e dali em diante o número não é confiável.
+                    Rode o mesmo começo com vários Reynolds e compare as curvas. Quando a linha fica tracejada, o fluido criou estruturas menores que a malha, e dali em diante o número não é confiável.
                 </TextBlock>
                 <TextBlock Style="{StaticResource Nota}" Margin="0,8,0,0">
                     É por isso que simular não resolve o problema: perto de uma singularidade, qualquer malha acaba. O computador sugere; só uma demonstração decide.

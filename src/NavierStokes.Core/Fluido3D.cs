@@ -61,6 +61,67 @@ public sealed class Fluido3D
         Medir();
     }
 
+    /// <summary>
+    /// Começa com filamentos de vórtice de espessura gaussiana ao longo das curvas dadas. Cada curva percorre s de 0 a 1 e
+    /// deve fechar em si mesma ou na cópia periódica do cubo.
+    /// </summary>
+    /// <param name="circulacao">Circulação Γ de cada filamento, no sentido em que s cresce.</param>
+    /// <param name="nucleo">Desvio-padrão da espessura.</param>
+    public void DefinirFilamentos(double circulacao, double nucleo, params Func<double, (double X, double Y, double Z)>[] curvas)
+    {
+        double h = 2 * Math.PI / N, alcance = 5.5 * nucleo, norma = circulacao / Math.Pow(2 * Math.PI * nucleo * nucleo, 1.5);
+        for (int c = 0; c < 3; c++) { Array.Clear(_ur[c]); Array.Clear(_ui[c]); }
+
+        // Vorticidade: soma de gaussianas em pontos bem mais próximos entre si do que a espessura.
+        const int Pontos = 600;
+        var trechos = new List<(double X, double Y, double Z, double Dx, double Dy, double Dz)>();
+        foreach (var curva in curvas)
+            for (int p = 0; p < Pontos; p++)
+            {
+                var (x0, y0, z0) = curva((double)p / Pontos);
+                var (x1, y1, z1) = curva((p + 1.0) / Pontos);
+                trechos.Add(((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, x1 - x0, y1 - y0, z1 - z0));
+            }
+        Parallel.For(0, N, k =>
+        {
+            foreach (var t in trechos)
+            {
+                double dz = Math.IEEERemainder(k * h - t.Z, 2 * Math.PI);
+                if (Math.Abs(dz) > alcance) continue;
+                for (int j = 0; j < N; j++)
+                {
+                    double dy = Math.IEEERemainder(j * h - t.Y, 2 * Math.PI), d2 = dz * dz + dy * dy;
+                    if (d2 > alcance * alcance) continue;
+                    int i0 = (int)Math.Ceiling((t.X - alcance) / h), i1 = (int)Math.Floor((t.X + alcance) / h);
+                    for (int i = i0; i <= i1; i++)
+                    {
+                        double dx = i * h - t.X, g = norma * Math.Exp(-(d2 + dx * dx) / (2 * nucleo * nucleo));
+                        int q = (k * N + j) * N + (i & (N - 1));
+                        _ur[0][q] += g * t.Dx; _ur[1][q] += g * t.Dy; _ur[2][q] += g * t.Dz;
+                    }
+                }
+            }
+        });
+        for (int c = 0; c < 3; c++) _fft.Transformar(_ur[c], _ui[c], false);
+
+        // Velocidade cujo rotacional é essa vorticidade: û = i k × ω̂ / k². Sai sem divergência por construção.
+        PorModo((q, kx, ky, kz) =>
+        {
+            double k2 = kx * kx + ky * ky + kz * kz;
+            if (k2 == 0 || Math.Abs(kx) > KMax || Math.Abs(ky) > KMax || Math.Abs(kz) > KMax)
+            {
+                for (int c = 0; c < 3; c++) _ur[c][q] = _ui[c][q] = 0;
+                return;
+            }
+            double ar = _ur[0][q], ai = _ui[0][q], br = _ur[1][q], bi = _ui[1][q], cr = _ur[2][q], ci = _ui[2][q];
+            _ur[0][q] = -(ky * ci - kz * bi) / k2; _ui[0][q] = (ky * cr - kz * br) / k2;
+            _ur[1][q] = -(kz * ai - kx * ci) / k2; _ui[1][q] = (kz * ar - kx * cr) / k2;
+            _ur[2][q] = -(kx * bi - ky * ai) / k2; _ui[2][q] = (kx * br - ky * ar) / k2;
+        });
+        NaoLinear(_ur, _ui, true);
+        Medir();
+    }
+
     private void PorModo(Action<int, int, int, int> corpo) => Parallel.For(0, N, z =>
     {
         int q = z * N * N;

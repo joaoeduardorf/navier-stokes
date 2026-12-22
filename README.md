@@ -23,7 +23,7 @@ Sete experimentos: cilindro, asa, degrau, cavidade com tampa, Kelvin-Helmholtz, 
 
 ## O problema do milênio (3D)
 
-Simula o vórtice de Taylor-Green e acompanha a vorticidade máxima, a grandeza que teria de ir a infinito para a solução perder a suavidade.
+Cinco começos: Taylor-Green, tubos antiparalelos, anéis em colisão, nó de trevo e Kida-Pelz. O programa acompanha a vorticidade máxima, a grandeza que teria de ir a infinito para a solução perder a suavidade.
 A curva fica tracejada quando a malha deixa de resolver as menores estruturas. A simulação ilustra o problema; não prova nada sobre ele.
 
 ## Métodos
@@ -55,7 +55,7 @@ dotnet run -c Release --project src/NavierStokes.Validacao
 Leva de um a alguns minutos, conforme a carga da máquina. Para rodar só uma parte, passe um trecho do título
 (`-- 3D`, `-- Calor`, `-- Asa`, `-- Cilindro`, `-- GPU`). Compara com soluções exatas (Taylor-Green 2D, fluxo ABC), com os dados de Ghia et al. (1982)
 para a cavidade, com o arrasto e a sustentação de Schäfer e Turek (1996) e a frequência de vórtices para o cilindro, com o Rayleigh crítico e o Nusselt de Clever e Busse (1974) para a
-convecção, e com o balanço de energia em 3D.
+convecção, com a velocidade teórica de um anel de vórtice (Saffman, 1970), e com o balanço de energia em 3D.
 
 `NavierStokes.App --captura <pasta>` percorre as telas e salva uma imagem de cada. Para capturar só uma parte, acrescente
-`cenas`, `asa`, `calor`, `comparar` ou `3d`.
+`cenas`, `asa`, `calor`, `comparar`, `3d` ou `vortices`.

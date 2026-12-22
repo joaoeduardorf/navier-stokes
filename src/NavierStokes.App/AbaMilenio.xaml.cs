@@ -9,15 +9,14 @@ public partial class AbaMilenio : UserControl
 {
     private sealed record Retrato(int N, float[] Campo, double Tempo, double WMax, double Energia, double[] Espectro, bool Resolvido);
 
-    private static readonly (string Nome, double Nu)[] Casos =
-        [("Reynolds 100", 1 / 100.0), ("Reynolds 400", 1 / 400.0), ("Reynolds 1600", 1 / 1600.0), ("Sem viscosidade (Euler)", 0)];
+    private static readonly (string Nome, string Sigla, double Re)[] Casos =
+        [("Reynolds 100", "Re 100", 100), ("Reynolds 400", "Re 400", 400), ("Reynolds 1600", "Re 1600", 1600), ("Sem viscosidade (Euler)", "Euler", double.PositiveInfinity)];
     private static readonly int[] Tamanhos = [32, 64, 128];
     private static readonly Color[] Cores =
         [Color.FromRgb(0x1B, 0x6C, 0xA8), Color.FromRgb(0xC2, 0x55, 0x1E), Color.FromRgb(0x0E, 0x7C, 0x66), Color.FromRgb(0x8A, 0x3F, 0x8F), Color.FromRgb(0x8C, 0x6D, 0x00), Color.FromRgb(0x4A, 0x55, 0x60)];
-    private const double TempoFinal = 10;
-
     private CancellationTokenSource? _parar;
-    private double _teto;
+    private double _teto, _tempoFinal, _energiaInicial;
+    private Condicao3D Comeco => Condicao3D.Todas[Comecos.SelectedIndex];
 
     public AbaMilenio()
     {
@@ -27,29 +26,45 @@ public partial class AbaMilenio : UserControl
         Res.SelectedIndex = 1; Malhas.SelectedIndex = 1;
         Iniciar.Click += async (_, _) => { if (_parar is null) await Correr(); else _parar.Cancel(); };
         Limpar.Click += (_, _) => { GVort.Series.Clear(); GVort.InvalidateVisual(); };
-        var f = Fluido3D.TaylorGreen(32, 0.01);
+        Comecos.ItemsSource = Condicao3D.Todas.Select(c => c.Nome).ToList();
+        Comecos.SelectionChanged += (_, _) => MostrarComeco();
+        Comecos.SelectedIndex = 0;
+    }
+
+    private void MostrarComeco()
+    {
+        Descricao.Text = Comeco.Descricao;
+        var f = Comeco.Criar(32, 100);
         Cubo.Mostrar(f.ModuloVorticidade, 32, f.VorticidadeMaxima);
-        Estado.Text = "Estado inicial. O brilho mostra onde o fluido gira mais; arraste para girar o cubo.";
+        Estado.Text = "Estado inicial. O brilho mostra onde o fluido gira mais; arraste para girar o cubo.\nO cubo se repete em todas as direções: o que sai por um lado volta pelo lado oposto.";
+    }
+
+    private void Travar(bool rodando)
+    {
+        Iniciar.Content = rodando ? "Parar" : "Iniciar simulação";
+        Limpar.IsEnabled = Res.IsEnabled = Malhas.IsEnabled = Comecos.IsEnabled = !rodando;
     }
 
     public void Encerrar() => _parar?.Cancel();
 
     private async Task Correr()
     {
-        var (nome, nu) = Casos[Res.SelectedIndex];
+        var comeco = Comeco;
+        var (_, sigla, re) = Casos[Res.SelectedIndex];
         int n = Tamanhos[Malhas.SelectedIndex];
         using var parar = new CancellationTokenSource();
         _parar = parar;
-        Iniciar.Content = "Parar"; Limpar.IsEnabled = Res.IsEnabled = Malhas.IsEnabled = false;
+        Travar(true);
         if (GVort.Series.Count == Cores.Length) GVort.Series.RemoveAt(0);
         var cor = Cores.First(c => GVort.Series.All(s => s.Cor != c));
-        var serie = new Serie($"{nome}, {n}³", cor);
+        var serie = new Serie($"{comeco.Nome}, {sigla}, {n}³", cor);
         GVort.Series.Add(serie);
         GEsp.Series.Clear();
         var espectro = new Serie("agora", cor);
         var lei = new Serie("lei de Kolmogorov, k^(−5/3)", Color.FromRgb(0x9A, 0xA5, 0xAE));
         GEsp.Series.Add(espectro); GEsp.Series.Add(lei);
-        _teto = 0;
+        _teto = _energiaInicial = 0;
+        _tempoFinal = comeco.TempoFinal;
         Estado.Text = "Preparando a malha…";
 
         // IProgress leva cada retrato para a thread da interface; o semáforo impede que eles se acumulem.
@@ -63,8 +78,8 @@ public partial class AbaMilenio : UserControl
         {
             await Task.Run(() =>
             {
-                var f = Fluido3D.TaylorGreen(n, nu);
-                while (f.Tempo < TempoFinal && !parar.IsCancellationRequested)
+                var f = comeco.Criar(n, re);
+                while (f.Tempo < comeco.TempoFinal && !parar.IsCancellationRequested)
                 {
                     // O campo |ω| é medido no início do passo; guarda o tempo correspondente.
                     double t = f.Tempo;
@@ -80,7 +95,7 @@ public partial class AbaMilenio : UserControl
         finally
         {
             _parar = null;
-            Iniciar.Content = "Iniciar simulação"; Limpar.IsEnabled = Res.IsEnabled = Malhas.IsEnabled = true;
+            Travar(false);
         }
     }
 
@@ -95,10 +110,11 @@ public partial class AbaMilenio : UserControl
             if (r.Espectro[k] > 1e-10) espectro.Pontos.Add(new Point(k, r.Espectro[k]));
             lei.Pontos.Add(new Point(k, maior * Math.Pow(k / 2.0, -5.0 / 3)));
         }
+        if (_energiaInicial == 0) _energiaInicial = r.Energia;
         _teto = _teto == 0 ? r.WMax : _teto + 0.1 * (r.WMax - _teto);
         Cubo.Mostrar(r.Campo, r.N, _teto * 0.85);
         GVort.InvalidateVisual(); GEsp.InvalidateVisual();
-        Estado.Text = $"t = {r.Tempo:0.00} de {TempoFinal:0}     vorticidade máxima {r.WMax:0.0}     energia {r.Energia / 0.125:0%} da inicial\n" +
+        Estado.Text = $"t = {r.Tempo:0.00} de {_tempoFinal:0}     vorticidade máxima {r.WMax:0.0}     energia {r.Energia / _energiaInicial:0%} da inicial\n" +
             (serie.LimiteConfiavel is { } l ? $"Desde t = {l:0.0} a malha não enxerga as menores estruturas: resultado não confiável." : "A malha ainda resolve todas as escalas.");
     }
 
@@ -110,5 +126,19 @@ public partial class AbaMilenio : UserControl
         await Correr();
         await Task.Delay(300);
         salvar("milenio-3d");
+    }
+
+    public async Task DemonstrarVortices(Action<string> salvar)
+    {
+        Malhas.SelectedIndex = 1; Res.SelectedIndex = 1;
+        foreach (var (indice, nome) in new[] { (1, "tubos"), (2, "aneis"), (3, "no") })
+        {
+            Comecos.SelectedIndex = indice;
+            await Task.Delay(300);
+            salvar($"vortices-{nome}-inicio");
+            await Correr();
+            await Task.Delay(300);
+            salvar($"vortices-{nome}");
+        }
     }
 }

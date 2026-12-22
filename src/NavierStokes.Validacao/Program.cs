@@ -26,6 +26,8 @@ var testes = new List<(string Titulo, Action<Relatorio> Teste)>
     ("3D: Taylor-Green sem viscosidade", TaylorGreenEuler),
     ("3D: Taylor-Green, balanço de energia em Re 100", r => TaylorGreen3D(r, 100)),
     ("3D: Taylor-Green, balanço de energia em Re 400", r => TaylorGreen3D(r, 400)),
+    ("3D: velocidade de um anel de vórtice, fórmula de Saffman", AnelDeVortice),
+    ("3D: balanço de energia dos vórtices que colidem", VorticesQueColidem),
 };
 // Opcional: passe um trecho do título para rodar só essas partes. Ex.: "3D" ou "Cilindro".
 string filtro = args.Length > 0 ? args[0] : "";
@@ -291,6 +293,55 @@ static void TaylorGreen3D(Relatorio r, double re)
     }
     r.Nota($"|ω| máxima {wMax:0.0}; malha 64³ insuficiente a partir de t = {perdeu?.ToString("0.0") ?? "nunca"}");
     r.Conferir("energia perdida = 2ν∫enstrofia", e0 - f.Energia, dissipada, 2e-4);
+}
+
+/// Um anel fino anda sozinho com U = Γ/(4πR)·[ln(8R/a) − 0,558], a = √2·(desvio-padrão do núcleo) (Saffman, 1970).
+/// No cubo periódico sem vazão média, as cópias do anel o freiam em (2/3)·πR²Γ/(2π)³.
+/// O anel não nasce em equilíbrio: até t ≈ 2 ele se acomoda e abre um pouco, depois oscila de leve. Por isso a fórmula usa
+/// o raio medido, e a velocidade é a média de t = 2 a 6.
+static void AnelDeVortice(Relatorio r)
+{
+    const double Gama = 1, R = 1, Nucleo = 0.12, Nu = 2e-4;
+    var f = new Fluido3D(64, Nu);
+    f.DefinirFilamentos(Gama, Nucleo, s => (Math.PI + R * Math.Cos(2 * Math.PI * s), Math.PI + R * Math.Sin(2 * Math.PI * s), Math.PI - 0.5));
+    // Altura e raio médios do anel, ponderados por ω². O campo |ω| é do início do último passo.
+    (double T, double Z, double Raio) Medida()
+    {
+        double t = f.Tempo, h = 2 * Math.PI / f.N, soma = 0, z = 0, raio = 0;
+        f.Passo();
+        for (int k = 0, q = 0; k < f.N; k++)
+            for (int j = 0; j < f.N; j++)
+                for (int i = 0; i < f.N; i++, q++)
+                {
+                    double w2 = Math.Pow(f.ModuloVorticidade[q], 2), x = i * h - Math.PI, y = j * h - Math.PI;
+                    soma += w2; z += w2 * k * h; raio += w2 * Math.Sqrt(x * x + y * y);
+                }
+        return (t, z / soma, raio / soma);
+    }
+    while (f.Tempo < 2) f.Passo(2 - f.Tempo);
+    var a = Medida();
+    while (f.Tempo < 6) f.Passo(6 - f.Tempo);
+    var b = Medida();
+    double raio = (a.Raio + b.Raio) / 2;
+    double nucleo = Math.Sqrt(2 * (Nucleo * Nucleo + 2 * Nu * (a.T + b.T) / 2));
+    double teoria = Gama / (4 * Math.PI * raio) * (Math.Log(8 * raio / nucleo) - 0.558) - 2.0 / 3 * Math.PI * raio * raio * Gama / Math.Pow(2 * Math.PI, 3);
+    r.Conferir("velocidade do anel", (b.Z - a.Z) / (b.T - a.T), teoria, 0.03 * teoria);
+}
+
+static void VorticesQueColidem(Relatorio r)
+{
+    foreach (var c in Condicao3D.Todas.Skip(1))
+    {
+        var f = c.Criar(32, 100);
+        double e0 = f.Energia, dissipada = 0;
+        while (f.Tempo < c.TempoFinal)
+        {
+            double t = f.Tempo, z = f.Enstrofia;
+            f.Passo();
+            dissipada += (f.Tempo - t) * (z + f.Enstrofia) * f.Viscosidade;
+        }
+        r.Conferir($"{c.Nome}: energia perdida / inicial", (e0 - f.Energia) / e0, dissipada / e0, 5e-3);
+    }
 }
 
 sealed class Relatorio

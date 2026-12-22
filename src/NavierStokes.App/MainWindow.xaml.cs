@@ -13,7 +13,7 @@ public partial class MainWindow : Window
         Closed += (_, _) => { Lab.Encerrar(); Milenio.Encerrar(); };
     }
 
-    /// <param name="parte">cenas, asa, calor, comparar ou 3d; sem ele, captura tudo.</param>
+    /// <param name="parte">cenas, asa, calor, comparar, 3d ou vortices; sem ele, captura tudo.</param>
     public async Task Capturar(string pasta, string? parte)
     {
         void Guardar(string nome) => Salvar(Path.Combine(pasta, nome + ".png"));
@@ -21,9 +21,10 @@ public partial class MainWindow : Window
         if (parte is null or "asa") await Lab.DemonstrarAsa(Guardar);
         if (parte is null or "calor") await Lab.DemonstrarCalor(Guardar);
         if (parte is null or "comparar") await Lab.DemonstrarComparacao(Guardar);
-        if (parte is not (null or "3d")) return;
+        if (parte is not (null or "3d" or "vortices")) return;
         Abas.SelectedIndex = 1;
-        await Milenio.Demonstrar(Guardar);
+        if (parte is not "vortices") await Milenio.Demonstrar(Guardar);
+        if (parte is not "3d") await Milenio.DemonstrarVortices(Guardar);
     }
 
     private void Salvar(string arquivo)
