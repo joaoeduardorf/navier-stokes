@@ -47,11 +47,21 @@
                 <TextBlock x:Name="RotuloRe" Style="{StaticResource Rotulo}" />
                 <Slider x:Name="Reynolds" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05" />
                 <TextBlock x:Name="RegimeRe" Style="{StaticResource Nota}" />
+                <StackPanel x:Name="PainelAngulo" Visibility="Collapsed">
+                    <TextBlock x:Name="RotuloAngulo" Style="{StaticResource Rotulo}" />
+                    <Slider x:Name="Angulo" TickFrequency="0.5" IsSnapToTickEnabled="True" SmallChange="0.5" LargeChange="2" />
+                </StackPanel>
                 <StackPanel x:Name="PainelB" Visibility="Collapsed">
                     <TextBlock x:Name="RotuloReB" Style="{StaticResource Rotulo}" />
                     <Slider x:Name="ReynoldsB" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.05" />
                     <TextBlock x:Name="RegimeReB" Style="{StaticResource Nota}" />
+                    <StackPanel x:Name="PainelAnguloB" Visibility="Collapsed">
+                        <TextBlock x:Name="RotuloAnguloB" Style="{StaticResource Rotulo}" />
+                        <Slider x:Name="AnguloB" TickFrequency="0.5" IsSnapToTickEnabled="True" SmallChange="0.5" LargeChange="2" />
+                    </StackPanel>
                 </StackPanel>
+                <Button x:Name="Varrer" Visibility="Collapsed" HorizontalAlignment="Stretch" Margin="0,10,0,0"
+                        ToolTip="Mede a sustentação média de 0° a 30°. Em cada ângulo, espera o escoamento se ajustar antes de medir." />
 
                 <TextBlock Text="O que mostrar" Style="{StaticResource Rotulo}" />
                 <ComboBox x:Name="Vistas" HorizontalAlignment="Stretch" />

@@ -10,6 +10,9 @@ public enum Vista { Corante, Rapidez, Vorticidade, Pressao, TermoTempo, TermoCon
 /// <summary>Ponto dos gráficos. Registrado pela simulação, para não depender da taxa de quadros da tela.</summary>
 public readonly record struct Amostra(int Serie, int Qual, double Tempo, double Energia, double Enstrofia, double Arrasto, double Sustentacao, double Conveccao);
 
+/// <summary>Coeficientes médios da asa num ângulo. Curva é a mesma do quadro enquanto as condições não mudam.</summary>
+public readonly record struct PontoPolar(int Qual, int Curva, double Angulo, double Sustentacao, double Arrasto);
+
 /// <summary>Termos da equação que podem ser desligados.</summary>
 public enum Termo { Conveccao, Pressao, Viscosidade }
 
@@ -21,7 +24,7 @@ public sealed record Camada(int Largura, int Altura, int[] Pixels);
 public sealed record Quadro(
     int Nx, int Ny, double Largura, double Altura, int[] Pixels, Camada? Tracos, Camada? Solidos,
     double Tempo, double Ritmo, double Energia, double Enstrofia, double Arrasto, double Sustentacao, double? Frequencia,
-    double[] Termos, double Minimo, double Maximo, Sonda? Sonda, int Serie);
+    double[] Termos, double Minimo, double Maximo, Sonda? Sonda, int Serie, int Curva, double Angulo);
 
 /// <summary>
 /// Roda a simulação 2D, ou duas para comparar, numa thread própria. A interface manda comandos por uma fila e
@@ -35,13 +38,22 @@ public sealed class Laboratorio : IDisposable
     private volatile bool _sair;
     private Quadro[]? _ultimo;
     public readonly ConcurrentQueue<Amostra> Amostras = new();
+    public readonly ConcurrentQueue<PontoPolar> Polar = new();
 
     // Só a thread da simulação toca nestes campos.
     private Simulacao[] _sims = [];
     private Cena _cena = Cena.Todas[0];
     private readonly double[] _reynolds = new double[2];
     private readonly bool[,] _ligado = { { true, true, true }, { true, true, true } };
+    private readonly double[] _angulo = [Cena.AnguloInicial, Cena.AnguloInicial];
+    private int _curva;
     private bool _comparar, _usarGpu;
+
+    /// <summary>Ângulos medidos pela varredura, em graus.</summary>
+    public static readonly double[] AngulosVarredura = [.. Enumerable.Range(0, 13).Select(k => 2.5 * k)];
+    private volatile int _varrendo = -1;
+    /// <summary>Posição da varredura em <see cref="AngulosVarredura"/>, ou −1 se não há varredura.</summary>
+    public int Varrendo => _varrendo;
     private double _escala, _divida, _proximaAmostra;
     private Vista _vistaAnterior;
     private int _serie, _malha = 96, _passosPorLote = 8;
@@ -86,13 +98,55 @@ public sealed class Laboratorio : IDisposable
     public void DefinirReynolds(int qual, double re) => _comandos.Enqueue(() =>
     {
         _reynolds[qual] = re;
-        if (qual < _sims.Length) _sims[qual].DefinirReynolds(re);
+        if (qual >= _sims.Length) return;
+        _sims[qual].DefinirReynolds(re);
+        MudaramCondicoes(qual);
     });
+
+    /// <summary>Os pontos já medidos da curva deixam de valer; uma varredura em andamento recomeça.</summary>
+    private void MudaramCondicoes(int qual)
+    {
+        _sims[qual].NovaCurva(++_curva);
+        if (_varrendo > 0) _varrendo = 0;
+    }
+
+    public void DefinirAngulo(int qual, double graus) => _comandos.Enqueue(() => _angulo[qual] = graus);
+
+    /// <summary>Mede a asa em todos os <see cref="AngulosVarredura"/>, o mais depressa que a máquina conseguir.</summary>
+    public void Varrer(bool sim) => _comandos.Enqueue(() =>
+    {
+        _varrendo = sim && _cena.ComAngulo ? 0 : -1;
+        if (_varrendo == 0) for (int k = 0; k < _sims.Length; k++) MudaramCondicoes(k);
+    });
+
+    private void AplicarAngulos()
+    {
+        if (!_cena.ComAngulo) return;
+        bool coube = true;
+        for (int k = 0; k < _sims.Length; k++)
+        {
+            double a = _varrendo >= 0 ? AngulosVarredura[_varrendo] : _angulo[k];
+            if (_sims[k].Angulo != a) coube &= _sims[k].Girar(a);
+        }
+        if (!coube) Aviso?.Invoke("A asa nesse ângulo fecharia o túnel, então os obstáculos desenhados foram apagados.");
+    }
+
+    /// <summary>Publica as médias prontas e, na varredura, passa ao próximo ângulo quando todas estiverem prontas.</summary>
+    private void PublicarMedias()
+    {
+        bool todas = true;
+        for (int k = 0; k < _sims.Length; k++)
+            if (_sims[k].Media is { } m) Polar.Enqueue(new(k, _sims[k].Curva, _sims[k].Angulo, m.Sustentacao, m.Arrasto));
+            else todas = false;
+        if (todas && _varrendo >= 0) _varrendo = _varrendo + 1 < AngulosVarredura.Length ? _varrendo + 1 : -1;
+    }
 
     public void Ligar(int qual, Termo termo, bool sim) => _comandos.Enqueue(() =>
     {
         _ligado[qual, (int)termo] = sim;
-        if (qual < _sims.Length) AplicarTermos(qual);
+        if (qual >= _sims.Length) return;
+        AplicarTermos(qual);
+        MudaramCondicoes(qual);
     });
 
     private void AplicarTermos(int qual)
@@ -139,14 +193,17 @@ public sealed class Laboratorio : IDisposable
         // As duas têm sempre a mesma geometria, então aceitam ou recusam juntas.
         bool coube = true;
         foreach (var s in _sims) coube &= s.Fluido.Pincel(x, y, raio, solido);
-        if (!coube) Aviso?.Invoke("O fluido precisa de uma passagem: fechar o túnel deixaria a equação sem solução.");
+        if (coube) for (int k = 0; k < _sims.Length; k++) MudaramCondicoes(k);
+        else Aviso?.Invoke("O fluido precisa de uma passagem: fechar o túnel deixaria a equação sem solução.");
     });
 
     private void Montar()
     {
         foreach (var s in _sims) s.Dispose();
         _sims = [.. Enumerable.Range(0, _comparar ? 2 : 1).Select(k => new Simulacao(_cena, _malha, _reynolds[k]))];
-        for (int k = 0; k < _sims.Length; k++) AplicarTermos(k);
+        _varrendo = -1;
+        for (int k = 0; k < _sims.Length; k++) { AplicarTermos(k); _sims[k].NovaCurva(++_curva); }
+        AplicarAngulos();
         _escala = 0; _divida = 0; _proximaAmostra = 0; _serie++; _empurrando = false;
         PrepararGpu();
     }
@@ -161,16 +218,19 @@ public sealed class Laboratorio : IDisposable
             double real = Math.Min(inicio - anterior, 0.05);
             anterior = inicio;
             while (_comandos.TryDequeue(out var c)) c();
+            AplicarAngulos();
 
             double avancado = 0;
             if (Rodando)
             {
                 // Meta: 0,6 unidade de tempo do fluido por segundo; se a máquina não acompanha, roda mais devagar.
-                _divida = Math.Min(_divida + real * 0.6, 0.05);
+                // A varredura não tem meta: usa tudo o que a máquina der.
+                bool varrendo = _varrendo >= 0;
+                _divida = varrendo ? 1 : Math.Min(_divida + real * 0.6, 0.05);
                 double antes = _sims[0].Fluido.Tempo;
                 // Na GPU, um lote de passos por quadro; no processador, passo a passo enquanto houver tempo.
                 if (_usarGpu) { if (_divida > 0) AvancarNaGpu(relogio); }
-                else while (_divida > 0 && relogio.Elapsed.TotalSeconds - inicio < 0.014) Avancar(1);
+                else while (_divida > 0 && relogio.Elapsed.TotalSeconds - inicio < (varrendo ? 0.04 : 0.014)) Avancar(1);
                 avancado = _sims[0].Fluido.Tempo - antes;
                 if (_sims.Any(s => s.Divergiu))
                 {
@@ -189,6 +249,7 @@ public sealed class Laboratorio : IDisposable
                     Amostras.Enqueue(new(q.Serie, k, q.Tempo, q.Energia, q.Enstrofia, q.Arrasto, q.Sustentacao, q.Termos[1]));
                 }
             }
+            if (avancado > 0) PublicarMedias();
             Interlocked.Exchange(ref _ultimo, quadros);
 
             double sobra = 0.016 - (relogio.Elapsed.TotalSeconds - inicio);
@@ -206,6 +267,7 @@ public sealed class Laboratorio : IDisposable
             foreach (var s in _sims)
             {
                 s.Fluido.Empurrar(_arrX, _arrY, _fx, _fy, 0.05);
+                s.RecomecarMedia(); // o empurrão estragaria a média das forças
                 s.Fluido.Pingar(_arrX, _arrY, 0.035, 0.98, 0.98, 0.95);
             }
         // Parte da mais adiantada: se a GPU falhar entre uma e outra, a que ficou para trás alcança.

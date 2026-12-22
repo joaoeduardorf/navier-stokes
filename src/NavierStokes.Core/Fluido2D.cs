@@ -128,9 +128,31 @@ public sealed class Fluido2D
     /// <param name="distancia">Distância com sinal até a superfície: positiva no fluido, negativa no sólido.</param>
     public void DefinirSolidos(Func<double, double, double> distancia)
     {
-        for (int b = 0; b <= 2 * Ny; b++)
-            for (int a = 0; a <= 2 * Nx; a++) _dist[b * (2 * Nx + 1) + a] = distancia(0.5 * a * H, 0.5 * b * H);
+        _pinceladas.Clear();
+        Preencher(distancia);
         AtualizarGeometria();
+    }
+
+    private void Preencher(Func<double, double, double> distancia) => Parallel.For(0, 2 * Ny + 1, b =>
+    {
+        for (int a = 0; a <= 2 * Nx; a++) _dist[b * (2 * Nx + 1) + a] = distancia(0.5 * a * H, 0.5 * b * H);
+    });
+
+    // O que já foi desenhado com o pincel, para refazer quando o sólido da cena muda de forma.
+    private readonly List<(double X, double Y, double Raio, bool Solido)> _pinceladas = [];
+
+    /// <summary>
+    /// Troca o sólido da cena com o fluido em movimento e mantém os obstáculos desenhados.
+    /// Se juntos eles bloquearem o túnel, descarta os desenhados e devolve falso.
+    /// </summary>
+    public bool MudarSolidos(Func<double, double, double> distancia)
+    {
+        Preencher(distancia);
+        foreach (var (x, y, raio, solido) in _pinceladas) Carimbar(x, y, raio, solido);
+        AtualizarGeometria();
+        if (_pinceladas.Count == 0 || Lados != Lateral.EntradaSaida || TemPassagem()) return true;
+        DefinirSolidos(distancia);
+        return false;
     }
 
     /// <summary>
@@ -140,6 +162,20 @@ public sealed class Fluido2D
     public bool Pincel(double x, double y, double raio, bool solido)
     {
         var antes = (double[])_dist.Clone();
+        Carimbar(x, y, raio, solido);
+        AtualizarGeometria();
+        if (Lados == Lateral.EntradaSaida && !TemPassagem())
+        {
+            Array.Copy(antes, _dist, antes.Length);
+            AtualizarGeometria();
+            return false;
+        }
+        _pinceladas.Add((x, y, raio, solido));
+        return true;
+    }
+
+    private void Carimbar(double x, double y, double raio, bool solido)
+    {
         int margem = Lados == Lateral.EntradaSaida ? 12 : 0;
         for (int b = 0; b <= 2 * Ny; b++)
             for (int a = margem; a <= 2 * Nx - margem; a++)
@@ -149,14 +185,6 @@ public sealed class Fluido2D
                 // União com o disco para pintar; diferença para apagar.
                 _dist[k] = solido ? Math.Min(_dist[k], d) : Math.Max(_dist[k], -d);
             }
-        AtualizarGeometria();
-        if (Lados == Lateral.EntradaSaida && !TemPassagem())
-        {
-            Array.Copy(antes, _dist, antes.Length);
-            AtualizarGeometria();
-            return false;
-        }
-        return true;
     }
 
     private bool TemPassagem()
@@ -237,8 +265,11 @@ public sealed class Fluido2D
             for (int i = 0; i < Nx; i++)
             {
                 int k = I(i, j);
+                bool era = _solido[k];
                 _solido[k] = _abU[k] + _abU[k + 1] + _abV[k] + _abV[k + S] == 0;
                 TemSolido |= _abU[k] < 1 || _abV[k] < 1;
+                if (era && !_solido[k] && CorantePorAltura is { } cor) // célula descoberta: recebe a cor da entrada
+                    (Corante[0][k], Corante[1][k], Corante[2][k]) = cor((j + 0.5) * H);
             }
         for (int j = 0; j < Ny; j++)
             for (int i = 0; i <= Nx; i++)

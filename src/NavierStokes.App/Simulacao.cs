@@ -37,6 +37,41 @@ internal sealed class Simulacao : IDisposable
 
     public void DefinirReynolds(double re) => _f.Viscosidade = _cena.ViscosidadePara(re);
 
+    /// <summary>Ângulo de ataque da asa, em graus. Só tem efeito nas cenas com <see cref="Cena.ComAngulo"/>.</summary>
+    public double Angulo { get; private set; } = Cena.AnguloInicial;
+
+    /// <summary>Gira a asa com o fluido em movimento. Devolve falso se foi preciso apagar os obstáculos desenhados.</summary>
+    public bool Girar(double angulo)
+    {
+        Angulo = angulo;
+        RecomecarMedia();
+        return _f.MudarSolidos(Cena.Asa(angulo));
+    }
+
+    // ───────────── Média das forças ─────────────
+
+    // Em cordas percorridas pelo fluido: espera o escoamento se ajustar e depois tira a média de alguns ciclos de vórtices.
+    private const double CordasAjuste = 2, CordasMedia = 6;
+    private double _inicioMedia, _tempoMedia, _somaCl, _somaCd, _tempoAnterior;
+
+    /// <summary>Identifica as condições (Reynolds, termos, obstáculos) da curva por ângulo; se mudar, os pontos antigos não valem mais.</summary>
+    public int Curva { get; private set; }
+    public void NovaCurva(int id) { Curva = id; RecomecarMedia(); }
+
+    public void RecomecarMedia() { _inicioMedia = _tempoAnterior = _f.Tempo; _tempoMedia = _somaCl = _somaCd = 0; }
+
+    /// <summary>Coeficientes médios no ângulo atual, ou null enquanto a média não tem tempo suficiente.</summary>
+    public (double Sustentacao, double Arrasto)? Media =>
+        _cena.ComAngulo && _tempoMedia >= CordasMedia * _cena.Comprimento ? (_somaCl / _tempoMedia, _somaCd / _tempoMedia) : null;
+
+    private void Medir(double fx, double fy)
+    {
+        double dt = _f.Tempo - _tempoAnterior, q = 0.5 * _cena.Comprimento;
+        _tempoAnterior = _f.Tempo;
+        if (_f.Tempo - _inicioMedia < CordasAjuste * _cena.Comprimento) return;
+        _tempoMedia += dt; _somaCl += fy / q * dt; _somaCd += fx / q * dt;
+    }
+
     public void LigarGpu() => _gpu ??= new AceleradorGpu(_f);
     public void DesligarGpu() { var g = _gpu; _gpu = null; g?.Dispose(); }
 
@@ -52,7 +87,10 @@ internal sealed class Simulacao : IDisposable
             else _f.Passo(alvo - _f.Tempo);
             if (!double.IsFinite(_f.UltimoDt) || _f.UltimoDt <= 0) return;
         }
-        if (_cena.Aerodinamica) _freq.Amostra(_f.Tempo, _f.ForcaNosSolidos().Fy);
+        if (!_cena.Aerodinamica) return;
+        var (fx, fy) = _f.ForcaNosSolidos();
+        _freq.Amostra(_f.Tempo, fy);
+        Medir(fx, fy);
     }
 
     public bool Divergiu => !double.IsFinite(_f.UltimoDt) || !double.IsFinite(_f.U[_f.I(_f.Nx / 2, _f.Ny / 2)]);
@@ -262,7 +300,7 @@ internal sealed class Simulacao : IDisposable
         var (fx, fy) = f.ForcaNosSolidos();
         double q = 0.5 * _cena.Comprimento;
         return new Quadro(nx, ny, f.Largura, f.Altura, px, comTracos ? DesenharTracos(min < 0) : null, DesenharSolidos(), f.Tempo, ritmo, en, z, fx / q, fy / q,
-            _freq.Frequencia * _cena.Comprimento, [.. _rms], min, max, sonda, serie);
+            _freq.Frequencia * _cena.Comprimento, [.. _rms], min, max, sonda, serie, Curva, Angulo);
     }
 
     public void Dispose() => DesligarGpu();

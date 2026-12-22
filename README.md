@@ -16,6 +16,7 @@ Seis experimentos: cilindro, asa, degrau, cavidade com tampa, Kelvin-Helmholtz e
 - **Reynolds** controla a disputa entre inércia e viscosidade.
 - **Comparar duas simulações** roda A e B em sincronia, cada uma com o seu Reynolds e os seus termos. As duas partem do mesmo
   estado, usam a mesma escala de cor e recebem os mesmos gestos do mouse.
+- **Asa:** o ângulo de ataque muda com o fluido em movimento. **Varrer ângulos** mede a sustentação e o arrasto médios de 0° a 30°.
 - **Mouse:** arrastar empurra o fluido, o botão direito desenha obstáculos, Shift + direito apaga e a roda muda o pincel.
 
 ## O problema do milênio (3D)
@@ -38,7 +39,8 @@ Os obstáculos 2D são descritos pela distância até a superfície. Nas célula
 de cada face e o atrito usa a distância real, então o contorno é liso mesmo em malhas grossas. A força sobre eles vem do
 balanço de quantidade de movimento ao redor.
 
-Limitação: com Reynolds alto a malha borra os turbilhões mais finos.
+Limitações: com Reynolds alto a malha borra os turbilhões mais finos. A asa está num túnel estreito e com Re de até 5000, então a
+curva por ângulo não é a de um avião: não há o estol brusco, e acima de 20° as médias ainda variam de uma medição para outra.
 
 ## Validação
 
@@ -47,8 +49,8 @@ dotnet run -c Release --project src/NavierStokes.Validacao
 ```
 
 Leva de um a alguns minutos, conforme a carga da máquina. Para rodar só uma parte, passe um trecho do título
-(`-- 3D`, `-- Cilindro`, `-- GPU`). Compara com soluções exatas (Taylor-Green 2D, fluxo ABC), com os dados de Ghia et al. (1982)
+(`-- 3D`, `-- Asa`, `-- Cilindro`, `-- GPU`). Compara com soluções exatas (Taylor-Green 2D, fluxo ABC), com os dados de Ghia et al. (1982)
 para a cavidade, com o arrasto e a sustentação de Schäfer e Turek (1996) e a frequência de vórtices para o cilindro, e com o balanço de energia em 3D.
 
 `NavierStokes.App --captura <pasta>` percorre as telas e salva uma imagem de cada. Para capturar só uma parte, acrescente
-`cenas`, `comparar` ou `3d`.
+`cenas`, `asa`, `comparar` ou `3d`.

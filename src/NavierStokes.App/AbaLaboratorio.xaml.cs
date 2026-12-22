@@ -27,6 +27,12 @@ public partial class AbaLaboratorio : UserControl
     private readonly CheckBox[,] _chaves = new CheckBox[2, 3];
     private readonly Serie[,] _series = new Serie[2, 3];
     private readonly List<Action<bool>> _aoComparar = [];
+    // Curvas por ângulo: sustentação de A e de B, arrasto de A e a teoria.
+    private readonly Serie _teoria = new("teoria sem descolar", Color.FromRgb(0x9A, 0xA5, 0xAE)) { LimiteConfiavel = 0 };
+    private readonly Serie[] _polar = [new("", CorB) { Marcadores = true }, new("B", CorB) { Marcadores = true }];
+    private readonly Serie _polarArrasto = new("arrasto", CorA) { Marcadores = true };
+    private readonly int[] _curva = [-1, -1];
+    private bool _varrendo;
     private int _serie = -1;
     private double _limparAviso;
     private bool _montando = true;
@@ -66,6 +72,12 @@ public partial class AbaLaboratorio : UserControl
         Vistas.SelectionChanged += (_, _) => _lab.Vista = NomesVistas[Vistas.SelectedIndex].Vista;
         Reynolds.ValueChanged += (_, _) => { AtualizarRe(); if (!_montando) _lab.DefinirReynolds(0, ReA); };
         ReynoldsB.ValueChanged += (_, _) => { AtualizarRe(); if (!_montando) _lab.DefinirReynolds(1, ReB); };
+        foreach (var s in new[] { Angulo, AnguloB }) { s.Minimum = Cena.AnguloMinimo; s.Maximum = Cena.AnguloMaximo; s.Value = Cena.AnguloInicial; }
+        Angulo.ValueChanged += (_, _) => { AtualizarRe(); if (!_varrendo) _lab.DefinirAngulo(0, Angulo.Value); };
+        AnguloB.ValueChanged += (_, _) => { AtualizarRe(); if (!_varrendo) _lab.DefinirAngulo(1, AnguloB.Value); };
+        Varrer.Click += (_, _) => _lab.Varrer(_lab.Varrendo < 0);
+        // Teoria do perfil fino: Cl = 2π sen α. Acima de ~12° a reta sairia muito do gráfico.
+        for (int a = 0; a <= 12; a += 3) _teoria.Pontos.Add(new Point(a, 2 * Math.PI * Math.Sin(a * Math.PI / 180)));
         Comparar.Click += (_, _) => AlternarComparacao();
         Telas.SizeChanged += (_, _) => ArrumarTelas();
         Tracos.Click += (_, _) => _lab.MostrarTracos = Tracos.IsChecked == true;
@@ -203,6 +215,7 @@ public partial class AbaLaboratorio : UserControl
             if (sim) graficos[g].Series.Add(_series[1, g]);
             graficos[g].InvalidateVisual();
         }
+        EscolherGraficos();
         ArrumarTelas();
         AtualizarRe();
         _lab.Comparar(sim);
@@ -219,9 +232,32 @@ public partial class AbaLaboratorio : UserControl
     }
     private double _razao = 2.5;
 
+    /// <summary>Na asa, o terceiro gráfico mostra a curva por ângulo no lugar da enstrofia.</summary>
+    private void EscolherGraficos()
+    {
+        bool asa = CenaAtual.ComAngulo, sim = Comparando;
+        PainelAngulo.Visibility = PainelAnguloB.Visibility = Varrer.Visibility = asa ? Visibility.Visible : Visibility.Collapsed;
+        G3.Series.Clear();
+        G3.Legenda = asa;
+        if (asa)
+        {
+            G3.Titulo = sim ? "Sustentação por ângulo (graus)" : "Médias por ângulo (graus)";
+            _polar[0].Nome = sim ? "A" : "sustentação"; _polar[0].Cor = sim ? CorA : CorB;
+            G3.Series.Add(_teoria); G3.Series.Add(_polar[0]);
+            G3.Series.Add(sim ? _polar[1] : _polarArrasto);
+        }
+        else
+        {
+            G3.Titulo = CenaAtual.Aerodinamica ? "Enstrofia ½∫ω²" : "Intensidade da convecção";
+            G3.Series.Add(_series[0, 2]);
+            if (sim) G3.Series.Add(_series[1, 2]);
+        }
+        G3.InvalidateVisual();
+    }
+
     private void AtualizarEtiquetas()
     {
-        string Texto(int k, double re) => $"{"AB"[k]}   Re {re:#,0}" + string.Concat(
+        string Texto(int k, double re) => $"{"AB"[k]}   Re {re:#,0}" + (CenaAtual.ComAngulo ? $", {(k == 0 ? Angulo : AnguloB).Value:0.#}°" : "") + string.Concat(
             new[] { (Termo.Conveccao, "convecção"), (Termo.Pressao, "pressão"), (Termo.Viscosidade, "viscosidade") }
                 .Where(t => !Ligado(k, t.Item1)).Select(t => $", sem {t.Item2}"));
         Tela.Etiqueta = Comparando ? Texto(0, ReA) : "";
@@ -237,9 +273,8 @@ public partial class AbaLaboratorio : UserControl
         Reynolds.Value = PosicaoDe(c.ReInicial); ReynoldsB.Value = PosicaoDe(c.ReComparar);
         AtualizarRe();
         _montando = false;
-        (G1.Titulo, G2.Titulo, G3.Titulo) = c.Aerodinamica
-            ? ("Coeficiente de arrasto", "Coeficiente de sustentação", "Enstrofia ½∫ω²")
-            : ("Energia cinética", "Enstrofia ½∫ω²", "Intensidade da convecção");
+        (G1.Titulo, G2.Titulo) = c.Aerodinamica ? ("Coeficiente de arrasto", "Coeficiente de sustentação") : ("Energia cinética", "Enstrofia ½∫ω²");
+        EscolherGraficos();
         G1.Formato = c.Aerodinamica ? "0.00" : "0.0000";
         Recriar();
     }
@@ -252,6 +287,8 @@ public partial class AbaLaboratorio : UserControl
         RotuloRe.Foreground = Comparando ? PincelA : (Brush)FindResource("Tinta");
         RotuloReB.Text = $"Reynolds de B: {ReB:#,0}"; RotuloReB.Foreground = PincelB;
         RegimeRe.Text = Regime(ReA); RegimeReB.Text = Regime(ReB);
+        RotuloAngulo.Text = $"Ângulo de ataque{(Comparando ? " de A" : "")}: {Angulo.Value:0.#}°"; RotuloAngulo.Foreground = RotuloRe.Foreground;
+        RotuloAnguloB.Text = $"Ângulo de ataque de B: {AnguloB.Value:0.#}°"; RotuloAnguloB.Foreground = PincelB;
         AtualizarEtiquetas();
     }
 
@@ -287,6 +324,8 @@ public partial class AbaLaboratorio : UserControl
             foreach (var s in _series) s.Pontos.Clear();
         }
         if (_limparAviso > 0 && Environment.TickCount64 > _limparAviso) { Avisos.Text = ""; _limparAviso = 0; }
+
+        if (CenaAtual.ComAngulo) MostrarAngulos(quadros);
 
         for (int k = 0; k < quadros.Length; k++)
         {
@@ -324,6 +363,45 @@ public partial class AbaLaboratorio : UserControl
         if (novo) { G1.InvalidateVisual(); G2.InvalidateVisual(); G3.InvalidateVisual(); }
     }
 
+    private void MostrarAngulos(Quadro[] quadros)
+    {
+        int passo = _lab.Varrendo;
+        bool varrendo = passo >= 0;
+        if (varrendo && !_varrendo) _anguloAntes = (Angulo.Value, AnguloB.Value);
+        bool acabou = !varrendo && _varrendo;
+        _varrendo = varrendo;
+        Angulo.IsEnabled = AnguloB.IsEnabled = !varrendo;
+        Varrer.Content = varrendo ? $"Parar varredura ({passo + 1} de {Laboratorio.AngulosVarredura.Length})" : "Varrer ângulos";
+        // Durante a varredura os controles só acompanham; no fim, voltam ao ângulo que a pessoa tinha escolhido.
+        if (varrendo) Angulo.Value = AnguloB.Value = quadros[0].Angulo;
+        else if (acabou) (Angulo.Value, AnguloB.Value) = _anguloAntes;
+
+        bool novo = false;
+        for (int k = 0; k < quadros.Length; k++)
+        {
+            if (_curva[k] == quadros[k].Curva) continue;
+            _curva[k] = quadros[k].Curva; _polar[k].Pontos.Clear(); novo = true;
+            if (k == 0) _polarArrasto.Pontos.Clear();
+        }
+        while (_lab.Polar.TryDequeue(out var p))
+        {
+            if (p.Qual >= quadros.Length || p.Curva != _curva[p.Qual]) continue;
+            Marcar(_polar[p.Qual], p.Angulo, p.Sustentacao);
+            if (p.Qual == 0) Marcar(_polarArrasto, p.Angulo, p.Arrasto);
+            novo = true;
+        }
+        if (novo) G3.InvalidateVisual();
+
+        // Um ponto por ângulo, em ordem; medir de novo atualiza o que já existe.
+        static void Marcar(Serie s, double angulo, double y)
+        {
+            int i = s.Pontos.FindIndex(q => q.X >= angulo);
+            if (i >= 0 && s.Pontos[i].X == angulo) s.Pontos[i] = new Point(angulo, y);
+            else s.Pontos.Insert(i < 0 ? s.Pontos.Count : i, new Point(angulo, y));
+        }
+    }
+    private (double A, double B) _anguloAntes;
+
     private static readonly Brush Divergente = Paleta.Divergente.Degrade(), Sequencial = Paleta.Sequencial.Degrade();
 
     private static void Juntar(Serie s, double t, double y)
@@ -354,6 +432,29 @@ public partial class AbaLaboratorio : UserControl
             await Task.Delay(r.Segundos * 1000);
             salvar(r.Nome);
         }
+    }
+
+    public async Task DemonstrarAsa(Action<string> salvar)
+    {
+        async Task Varredura(string nome)
+        {
+            Varrer.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            await Task.Delay(1000);
+            while (_lab.Varrendo is >= 0 and < 9) await Task.Delay(100);
+            salvar(nome + "-durante");
+            while (_lab.Varrendo >= 0) await Task.Delay(100);
+            await Task.Delay(500);
+            salvar(nome);
+        }
+        Malhas.SelectedIndex = Array.IndexOf(TamanhosMalha, 96);
+        Cenas.SelectedIndex = 1; Vistas.SelectedIndex = 3;
+        await Varredura("asa-varredura");
+        Malhas.SelectedIndex = Array.IndexOf(TamanhosMalha, 64);
+        Comparar.IsChecked = true; AlternarComparacao();
+        ReynoldsB.Value = PosicaoDe(200);
+        await Task.Delay(500);
+        await Varredura("asa-varredura-comparada");
+        Comparar.IsChecked = false; AlternarComparacao();
     }
 
     public async Task DemonstrarComparacao(Action<string> salvar)

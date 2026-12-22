@@ -14,6 +14,7 @@ var testes = new List<(string Titulo, Action<Relatorio> Teste)>
     ("Cilindro, Re 150: rua de von Kármán", r => Cilindro(r, 150)),
     ("Bordas: vórtice num cilindro, solução exata", VorticeNoCilindro),
     ("Bordas: cilindro num canal, Schäfer e Turek (1996), Re 20", r => SchaferTurek(r, 64, false)),
+    ("Asa: simetria e efeito do ângulo, Re 300", AnguloDaAsa),
     ("GPU: cilindro num canal, Schäfer e Turek (1996), Re 20", r => SchaferTurek(r, 128, true)),
     ("GPU: mesma solução que a CPU nas seis cenas", CompararGpu),
     ("GPU: cavidade com tampa, Re 1000", r => Cavidade(r, 1000, 45, -0.38289, -0.51550, 0.37095, true)),
@@ -146,6 +147,28 @@ static void VorticeNoCilindro(Relatorio r)
     }
     r.Conferir("erro na malha 128", anterior, 0, 2e-4);
     r.Conferir("ordem de convergência ~ 2", Math.Min(ordem, 2), 2, 0.4);
+}
+
+/// A asa é simétrica e está no meio do túnel: sem ângulo não há sustentação, e ângulos opostos dão forças opostas.
+static void AnguloDaAsa(Relatorio r)
+{
+    var cena = Cena.Todas.First(c => c.ComAngulo);
+    var f = cena.Criar(96);
+    f.Viscosidade = cena.ViscosidadePara(300);
+    (double Cl, double Cd) Medir(double angulo)
+    {
+        f.MudarSolidos(Cena.Asa(angulo));
+        double fim = f.Tempo + 5;
+        while (f.Tempo < fim) f.Passo();
+        var (fx, fy) = f.ForcaNosSolidos();
+        return (fy / (0.5 * cena.Comprimento), fx / (0.5 * cena.Comprimento));
+    }
+    var zero = Medir(0); var sobe = Medir(8); var desce = Medir(-8);
+    r.Nota($"Cl a 0°, 8° e −8°: {zero.Cl:0.0000}, {sobe.Cl:0.0000}, {desce.Cl:0.0000}; Cd: {zero.Cd:0.000}, {sobe.Cd:0.000}, {desce.Cd:0.000}");
+    r.Conferir("sustentação a 0°", zero.Cl, 0, 5e-3);
+    r.Conferir("sustentações opostas se anulam", sobe.Cl + desce.Cl, 0, 1e-2);
+    r.Conferir("a asa a 8° empurra para cima", Math.Sign(sobe.Cl - 0.1), 1, 0);
+    r.Conferir("mesmo arrasto a 8° e −8°", sobe.Cd - desce.Cd, 0, 5e-3);
 }
 
 static void SchaferTurek(Relatorio r, int ny, bool gpu)

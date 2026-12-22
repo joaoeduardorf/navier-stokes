@@ -11,6 +11,8 @@ public sealed class Serie(string nome, Color cor)
     public List<Point> Pontos { get; } = [];
     /// <summary>A partir deste x os dados deixam de ser confiáveis e são desenhados tracejados.</summary>
     public double? LimiteConfiavel { get; set; }
+    /// <summary>Marca cada ponto com um círculo.</summary>
+    public bool Marcadores { get; set; }
 }
 
 /// <summary>Gráfico de linhas pequeno, com título, eixos e o valor atual.</summary>
@@ -111,6 +113,8 @@ public sealed class Grafico : FrameworkElement
                 if (pt.X > 0) dc.DrawEllipse(Brushes.White, new Pen(cor, 1.6), new Point(X(pt.X), Y(pt.Y)), 3.5, 3.5);
             }
         }
+        foreach (var s in Series.Where(s => s.Marcadores))
+            foreach (var p in s.Pontos.Where(Vale)) dc.DrawEllipse(new SolidColorBrush(s.Cor), null, new Point(X(p.X), Y(p.Y)), 2.8, 2.8);
         if (!Legenda)
         {
             // Valores atuais à direita do título; com mais de uma série, cada um na cor da sua.

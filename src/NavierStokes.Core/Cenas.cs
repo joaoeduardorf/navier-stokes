@@ -9,6 +9,9 @@ public sealed record Cena(
     double ReInicial, double ReComparar, double ReMin, double ReMax,
     double Comprimento, bool Aerodinamica, Func<int, Fluido2D> Criar)
 {
+    /// <summary>A cena é uma asa cujo ângulo de ataque pode mudar durante a simulação.</summary>
+    public bool ComAngulo { get; init; }
+
     /// <summary>Velocidade de referência é 1 em todas as cenas, então ν = L / Re.</summary>
     public double ViscosidadePara(double re) => Comprimento / re;
 
@@ -45,9 +48,9 @@ public sealed record Cena(
 
     public const double DiametroCilindro = 0.15;
 
-    // NACA 0015, corda 0,5, inclinado 14° em torno do quarto de corda
-    private const double Corda = 0.5, CentroX = 0.55, CentroY = 0.52;
-    private static readonly double AnguloAsa = 14 * Math.PI / 180;
+    // NACA 0015 inclinado em torno do quarto de corda. A corda é curta para as paredes do túnel interferirem pouco.
+    private const double Corda = 0.35, CentroX = 0.55, CentroY = 0.5;
+    public const double AnguloInicial = 14, AnguloMinimo = -10, AnguloMaximo = 30;
 
     private static double MeiaEspessura(double s) =>
         0.75 * (0.2969 * Math.Sqrt(s) - 0.1260 * s - 0.3516 * s * s + 0.2843 * s * s * s - 0.1015 * s * s * s * s);
@@ -56,9 +59,16 @@ public sealed record Cena(
     private static readonly (double S, double N)[] Dorso =
         [.. Enumerable.Range(0, 81).Select(k => { double s = Math.Pow(k / 80.0, 2); return (s, MeiaEspessura(s)); }), (1.0, 0.0)];
 
-    private static double DistanciaAerofolio(double x, double y)
+    /// <summary>Distância do ponto à asa com o ângulo de ataque dado, em graus.</summary>
+    public static Func<double, double, double> Asa(double angulo)
     {
-        double dx = x - CentroX, dy = y - CentroY, co = Math.Cos(AnguloAsa), se = Math.Sin(AnguloAsa);
+        var (se, co) = Math.SinCos(angulo * Math.PI / 180);
+        return (x, y) => DistanciaAerofolio(x, y, co, se);
+    }
+
+    private static double DistanciaAerofolio(double x, double y, double co, double se)
+    {
+        double dx = x - CentroX, dy = y - CentroY;
         double s = (dx * co - dy * se) / Corda + 0.25, n = Math.Abs(dx * se + dy * co) / Corda; // o perfil é simétrico
         if (s < -0.3 || s > 1.3 || n > 0.4) return 0.05; // longe: basta saber que é fluido
         double menor = double.MaxValue;
@@ -81,9 +91,9 @@ public sealed record Cena(
             ny => Tunel(ny, 2.5, true, (x, y) => Math.Sqrt(Math.Pow(x - 0.55, 2) + Math.Pow(y - 0.5, 2)) - DiametroCilindro / 2)),
 
         new("Asa inclinada",
-            "Um perfil NACA 0015 a 14°. O ar descola do dorso, forma bolhas de recirculação e a sustentação flutua.",
-            "Ligue a comparação, com A em Re 3000 e B em Re 100, e veja a pressão: a baixa pressão no dorso é o que ergue a asa.",
-            1500, 100, 50, 5000, 0.5, true, ny => Tunel(ny, 2.5, true, DistanciaAerofolio)),
+            "Com o ângulo, o ar descola do dorso da asa. Num avião isso derruba a sustentação de repente: é o estol. Aqui, com Re baixo, ela só fica bem abaixo da teoria, e o arrasto dispara.",
+            "Veja a pressão e aumente o ângulo: a baixa pressão no dorso é o que ergue a asa. Depois clique em Varrer ângulos.",
+            1500, 100, 50, 5000, Corda, true, ny => Tunel(ny, 2.5, true, Asa(AnguloInicial))) { ComAngulo = true },
 
         new("Degrau",
             "O canal se abre de repente. A corrente não acompanha a quina e deixa uma bolha girando atrás do degrau.",
