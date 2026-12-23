@@ -7,5 +7,6 @@
     <TabControl x:Name="Abas" Margin="8">
         <TabItem Header="Laboratório 2D"><l:AbaLaboratorio x:Name="Lab" /></TabItem>
         <TabItem Header="O problema do milênio (3D)"><l:AbaMilenio x:Name="Milenio" /></TabItem>
+        <TabItem Header="Tornado"><l:AbaTornado x:Name="AbaDoTornado" /></TabItem>
     </TabControl>
 </Window>

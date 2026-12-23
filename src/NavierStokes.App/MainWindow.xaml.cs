@@ -10,10 +10,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Closed += (_, _) => { Lab.Encerrar(); Milenio.Encerrar(); };
+        Closed += (_, _) => { Lab.Encerrar(); Milenio.Encerrar(); AbaDoTornado.Encerrar(); };
     }
 
-    /// <param name="parte">cenas, asa, calor, comparar, 3d ou vortices; sem ele, captura tudo.</param>
+    /// <param name="parte">cenas, asa, calor, comparar, 3d, vortices ou tornado; sem ele, captura tudo.</param>
     public async Task Capturar(string pasta, string? parte)
     {
         void Guardar(string nome) => Salvar(Path.Combine(pasta, nome + ".png"));
@@ -21,6 +21,12 @@ public partial class MainWindow : Window
         if (parte is null or "asa") await Lab.DemonstrarAsa(Guardar);
         if (parte is null or "calor") await Lab.DemonstrarCalor(Guardar);
         if (parte is null or "comparar") await Lab.DemonstrarComparacao(Guardar);
+        if (parte is null or "tornado")
+        {
+            await Task.Delay(1000); // deixa a primeira aba aparecer, para ela pausar ao sair
+            Abas.SelectedIndex = 2;
+            await AbaDoTornado.Demonstrar(Guardar);
+        }
         if (parte is not (null or "3d" or "vortices")) return;
         Abas.SelectedIndex = 1;
         if (parte is not "vortices") await Milenio.Demonstrar(Guardar);

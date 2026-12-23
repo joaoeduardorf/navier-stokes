@@ -28,6 +28,8 @@ var testes = new List<(string Titulo, Action<Relatorio> Teste)>
     ("3D: Taylor-Green, balanço de energia em Re 400", r => TaylorGreen3D(r, 400)),
     ("3D: velocidade de um anel de vórtice, fórmula de Saffman", AnelDeVortice),
     ("3D: balanço de energia dos vórtices que colidem", VorticesQueColidem),
+    ("Tornado: cilindro com tampa giratória, Bhaumik e Lakshmisha (2007)", TampaGiratoria),
+    ("Tornado: efeito da rotação", RotacaoDoTornado),
 };
 // Opcional: passe um trecho do título para rodar só essas partes. Ex.: "3D" ou "Cilindro".
 string filtro = args.Length > 0 ? args[0] : "";
@@ -342,6 +344,42 @@ static void VorticesQueColidem(Relatorio r)
         }
         r.Conferir($"{c.Nome}: energia perdida / inicial", (e0 - f.Energia) / e0, dissipada / e0, 5e-3);
     }
+}
+
+/// Cilindro fechado, tampa de cima girando: o fluido desce pelo lado e sobe pelo eixo. Acima de um certo Reynolds surge no eixo
+/// uma bolha em que ele desce. Referência lida da figura 8 de arXiv:1806.10241, com precisão de uns 2%.
+static void TampaGiratoria(Relatorio r)
+{
+    static (double Pico, double Onde, double Minimo) Eixo(double re, double tempo)
+    {
+        var f = new FluidoGirante(60, 90, 1.5) { Viscosidade = 1 / re, Teto = new(true, 1), Chao = new(true, 0), Lado = new(true, 0) };
+        while (f.Tempo < tempo) f.Passo(); // antes de t = 200 o escoamento ainda se acomoda
+        var w = Enumerable.Range(0, f.Nz + 1).Select(f.NoEixo).ToArray();
+        return (w.Max(), (double)Array.IndexOf(w, w.Max()) / f.Nz, w.Skip(5).SkipLast(5).Min());
+    }
+    var tb = Task.Run(() => Eixo(1290, 300));
+    var a = Eixo(990, 200);
+    var b = tb.Result;
+    r.Conferir("Re 990: maior velocidade no eixo", a.Pico, 0.099, 0.004);
+    r.Conferir("Re 990: altura desse ponto", a.Onde, 0.20, 0.02);
+    r.Conferir("Re 990: sem bolha (0 = sim)", a.Minimo > 0 ? 0 : 1, 0, 0);
+    r.Conferir("Re 1290: descida na bolha", b.Minimo, -0.005, 0.002);
+}
+
+/// Sem rotação não há giro; com rotação média o vento no chão, depois de formado, supera o de rotação alta.
+static void RotacaoDoTornado(Relatorio r)
+{
+    static double Vento(double rotacao, double de, double ate)
+    {
+        var t = new Tornado(48, rotacao, 3000);
+        while (t.Fluido.Tempo < de) t.Fluido.Passo();
+        double soma = 0; int n = 0;
+        while (t.Fluido.Tempo < ate) { t.Fluido.Passo(); if (n++ % 10 == 0) soma += t.Fotografar().VentoNoChao; }
+        return soma / ((n + 9) / 10);
+    }
+    double nada = Vento(0, 25, 40), media = Vento(0.1, 25, 40), alta = Vento(0.4, 25, 40);
+    r.Nota($"vento médio no chão: {nada:0.00} sem rotação, {media:0.00} com 0,1 e {alta:0.00} com 0,4");
+    r.Conferir("rotação média tem o vento mais forte (0 = sim)", media > 1.1 * alta && alta > 1.5 * nada ? 0 : 1, 0, 0);
 }
 
 sealed class Relatorio
